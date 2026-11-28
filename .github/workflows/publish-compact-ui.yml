@@ -1,0 +1,18 @@
+name: Publish compact UI
+on:
+  push:
+    branches: [reflite-compact-ui]
+    paths: [.github/workflows/publish-compact-ui.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46196553447 --name Reflite-Compact-UI-APK --dir /tmp/ui
+          gh release create Reflite-Compact-UI /tmp/ui/Reflite-Compact-UI.apk --target 8aed521f8fe4293b4516be50ffe76a4c47e44c9e --prerelease --title "Reflite Compact UI" --notes "Compact playback toolbar test."
