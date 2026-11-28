@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-dlna-test]
+    branches: [reflite-rc2-test]
   workflow_dispatch:
 jobs:
   build:
@@ -246,6 +246,52 @@ jobs:
           s=s.replace('<application','<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    <application',1)
           p.write_text(s)
           PY
+      - name: RC2 subtitle tracks and display readiness
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          anchor="private fun showSubtitleDialog() {"
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''private fun showSubtitleDialog() {
+                  val current = player
+                  if (current == null) { showSubtitleSizeDialog(); return }
+                  val choices = current.currentTracks.groups.flatMap { group ->
+                      if (group.type != C.TRACK_TYPE_TEXT) emptyList() else
+                          (0 until group.length).filter { group.isTrackSupported(it) }.map { Pair(group, it) }
+                  }
+                  val labels = listOf("Off", "Auto") + choices.map { (group, index) ->
+                      val f = group.getTrackFormat(index)
+                      val forced = if ((f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0) " (forced)" else ""
+                      "${f.language ?: "Unknown"} · ${f.label ?: f.sampleMimeType ?: "Subtitle"}$forced"
+                  }
+                  val selected = choices.indexOfFirst { (group, index) -> group.isTrackSelected(index) }
+                  AlertDialog.Builder(this).setTitle("Subtitle tracks")
+                      .setSingleChoiceItems(labels.toTypedArray(), if (selected >= 0) selected + 2 else 0) { d, which ->
+                          val b = current.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                              .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, which == 0)
+                          if (which >= 2) {
+                              val (group, index) = choices[which - 2]
+                              b.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(index)))
+                          }
+                          current.trackSelectionParameters = b.build()
+                          d.dismiss()
+                          scheduleHide()
+                      }.setNeutralButton("Size") { _, _ -> showSubtitleSizeDialog() }
+                      .setNegativeButton("Cancel", null).show()
+              }
+
+              private fun showSubtitleSizeDialog() {''')
+          # Accept any integer cadence (including 25 Hz); prefer 50 Hz via existing AFR.
+          old='kotlin.math.abs(hz - multiple * fps) <= 0.15f &&\n                                    (kotlin.math.abs(fps - 25f) >= 0.25f || kotlin.math.abs(hz - 50f) < 0.25f)'
+          assert s.count(old)==1
+          s=s.replace(old,'kotlin.math.abs(hz - multiple * fps) <= 0.25f')
+          s=s.replace('uptimeMillis() + 12000L','uptimeMillis() + 20000L')
+          s=s.replace('if (match && activePlayer.isPlaying)', 'if (match && activePlayer.playbackState == androidx.media3.common.Player.STATE_READY)')
+          s=s.replace('if (kotlin.math.abs(hz - multiple * fps) > 0.15f)', 'if (kotlin.math.abs(hz - multiple * fps) > 0.25f)')
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -262,18 +308,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Buffer-V8.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC2-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-DLNA-Buffer-V8.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Buffer-V8.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Buffer-V8.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC2-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC2-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC2-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-DLNA-Buffer-V8-APK
-          path: dist/Reflite-DLNA-Buffer-V8.apk
+          name: Reflite-RC2-Test-APK
+          path: dist/Reflite-RC2-Test.apk
