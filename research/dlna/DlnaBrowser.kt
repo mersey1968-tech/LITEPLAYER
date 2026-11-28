@@ -1,0 +1,123 @@
+package com.example.liteplayer
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.net.Uri
+import android.os.SystemClock
+import android.net.wifi.WifiManager
+import android.content.Context
+import java.net.*
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.w3c.dom.Document
+
+internal class DlnaBrowser(private val activity: Activity, private val play: (Uri)->Unit) {
+    data class Server(val name:String,val control:URL,val service:String)
+    data class Item(val id:String,val title:String,val folder:Boolean,val url:String?)
+    private fun xml(bytes:ByteArray):Document {
+        val f=DocumentBuilderFactory.newInstance()
+        f.isNamespaceAware=true
+        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)
+        f.setFeature("http://xml.org/sax/features/external-general-entities",false)
+        f.setFeature("http://xml.org/sax/features/external-parameter-entities",false)
+        return f.newDocumentBuilder().parse(bytes.inputStream())
+    }
+    private fun Element.field(name:String):String =
+        getElementsByTagNameNS("*",name).item(0)?.textContent?.trim().orEmpty()
+    private fun request(url:URL, body:String?=null, service:String=""):ByteArray {
+        require(url.protocol=="http" || url.protocol=="https")
+        val c=url.openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout=3000; c.readTimeout=5000
+            c.instanceFollowRedirects=false
+            if(body!=null){
+                c.requestMethod="POST"; c.doOutput=true
+                c.setRequestProperty("Content-Type","text/xml; charset=utf-8")
+                c.setRequestProperty("SOAPACTION","\""+service+"#Browse\"")
+                c.outputStream.use{it.write(body.toByteArray(Charsets.UTF_8))}
+            }
+            return c.inputStream.use { input ->
+                val out=java.io.ByteArrayOutputStream(); val buf=ByteArray(8192)
+                while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=4*1024*1024);out.write(buf,0,n)}
+                out.toByteArray()
+            }
+        } finally {c.disconnect()}
+    }
+    private fun discover():List<Server>{
+        val locations=linkedSetOf<String>()
+        val wifi=activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val lock=wifi?.createMulticastLock("reflite-dlna")
+        try {
+            lock?.acquire()
+            DatagramSocket().use { s ->
+                s.soTimeout=350
+                val q=("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n").toByteArray()
+                s.send(DatagramPacket(q,q.size,InetAddress.getByName("239.255.255.250"),1900))
+                val end=SystemClock.elapsedRealtime()+3000
+                while(SystemClock.elapsedRealtime()<end && locations.size<24){
+                    val p=DatagramPacket(ByteArray(8192),8192)
+                    try{s.receive(p)}catch(e:SocketTimeoutException){continue}
+                    String(p.data,0,p.length).lineSequence().firstOrNull{it.startsWith("location:",true)}?.substringAfter(':')?.trim()?.let{locations.add(it)}
+                }
+            }
+        }finally{if(lock?.isHeld==true)lock.release()}
+        return locations.mapNotNull { location -> runCatching {
+            val u=URL(location);val root=xml(request(u)).documentElement
+            val base=root.field("URLBase").takeIf{it.isNotBlank()}?.let{URL(it)}?:u
+            val services=root.getElementsByTagNameNS("*","service")
+            val service=(0 until services.length).map{services.item(it) as Element}.first{it.field("serviceType").contains(":ContentDirectory:")}
+            Server(root.field("friendlyName").ifBlank{u.host},URL(base,service.field("controlURL")),service.field("serviceType"))
+        }.getOrNull() }
+    }
+    private fun browse(s:Server,id:String):List<Item>{
+        val safe=id.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        val items=mutableListOf<Item>();var start=0
+        while(start<10000){
+            val body="""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:Browse xmlns:u="${s.service}"><ObjectID>$safe</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>$start</StartingIndex><RequestedCount>200</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>"""
+            val response=xml(request(s.control,body,s.service)).documentElement
+            val result=response.field("Result");if(result.isBlank())break
+            val nodes=xml(result.toByteArray()).documentElement.childNodes
+            for(i in 0 until nodes.length){
+                val e=nodes.item(i) as? Element?:continue
+                val folder=e.localName=="container"
+                val resources=e.getElementsByTagNameNS("*","res")
+                val candidates=(0 until resources.length).map{resources.item(it) as Element}.filter{
+                    val protocol=it.getAttribute("protocolInfo")
+                    protocol.startsWith("http-get:",true) && !protocol.contains("DLNA.ORG_CI=1")
+                }
+                val res=candidates.firstOrNull{it.getAttribute("protocolInfo").contains("DLNA.ORG_CI=0")}?:candidates.firstOrNull()
+                val url=res?.textContent?.trim()?.let{runCatching{URL(s.control,it)}.getOrNull()}?.takeIf{it.protocol=="http"||it.protocol=="https"}?.toString()
+                if(folder || (url!=null && e.field("class").contains("videoItem")))items.add(Item(e.getAttribute("id"),e.field("title"),folder,url))
+            }
+            val n=response.field("NumberReturned").toIntOrNull()?:0
+            if(n<=0)break
+            start+=n
+            if(start>=(response.field("TotalMatches").toIntOrNull()?:start))break
+        }
+        return items
+    }
+    private fun <T> work(title:String, task:()->T, done:(T)->Unit){
+        val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(activity).setTitle(title).setMessage("Please wait…").setNegativeButton("Cancel"){_,_->cancelled.set(true)}.create()
+        dialog.setOnCancelListener{cancelled.set(true)};dialog.show()
+        Thread{
+            val result=runCatching(task)
+            activity.runOnUiThread{
+                if(activity.isFinishing||activity.isDestroyed||cancelled.get())return@runOnUiThread
+                dialog.dismiss()
+                result.onSuccess(done).onFailure{AlertDialog.Builder(activity).setTitle("DLNA").setMessage(it.message?:"Network error").setPositiveButton("OK",null).show()}
+            }
+        }.start()
+    }
+    fun open(){work("Discovering DLNA servers",{discover()}){ servers ->
+        if(servers.isEmpty())AlertDialog.Builder(activity).setTitle("DLNA").setMessage("No media servers found").setPositiveButton("OK",null).show()
+        else AlertDialog.Builder(activity).setTitle("DLNA servers").setItems(servers.map{it.name}.toTypedArray()){_,i->folder(servers[i],"0",emptyList())}.setNegativeButton("Cancel",null).show()
+    }}
+    private fun folder(s:Server,id:String,parents:List<String>){
+        work("Browsing "+s.name,{browse(s,id)}){items->
+            AlertDialog.Builder(activity).setTitle(s.name).setItems(items.map{if(it.folder)"[Folder] "+it.title else it.title}.toTypedArray()){_,i->
+                val item=items[i];if(item.folder)folder(s,item.id,parents+id)else item.url?.let{play(Uri.parse(it))}
+            }.setNegativeButton("Back"){_,_->if(parents.isEmpty())open()else folder(s,parents.last(),parents.dropLast(1))}.show()
+        }
+    }
+}
