@@ -208,7 +208,7 @@ jobs:
                       } }
               private fun openStandalone(next: Uri) {
                   dlnaPlayback = false''')
-          anchor='showHome()\\n            if (smbFolder != null && smbAccess != null) {'
+          anchor='showHome()\n            if (smbFolder != null && smbAccess != null) {'
           assert s.count(anchor)==1
           s=s.replace(anchor,'''val returnToDlna = dlnaPlayback
                       dlnaPlayback = false
