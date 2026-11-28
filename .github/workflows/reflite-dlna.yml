@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc2-test]
+    branches: [reflite-ui-test]
   workflow_dispatch:
 jobs:
   build:
@@ -292,6 +292,100 @@ jobs:
           s=s.replace('if (kotlin.math.abs(hz - multiple * fps) > 0.15f)', 'if (kotlin.math.abs(hz - multiple * fps) > 0.25f)')
           p.write_text(s)
           PY
+      - name: Minimal TV controls and shared subtitle styling
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          root=Path("proj/app/src/main")
+          ns="http://schemas.android.com/apk/res/android"
+          E.register_namespace("android",ns)
+          E.register_namespace("app","http://schemas.android.com/apk/res-auto")
+          a=lambda x:"{"+ns+"}"+x
+          p=root/"res/layout/activity_main.xml"
+          tree=E.parse(p)
+          layout=tree.getroot()
+          def find(id): return next(e for e in layout.iter() if e.get(a("id"))=="@+id/"+id)
+          panel=find("controlPanel")
+          sub=find("subtitleButton")
+          layout.remove(sub)
+          panel.append(sub)
+          sub.attrib.pop(a("layout_gravity"),None)
+          sub.attrib.pop(a("layout_margin"),None)
+          sub.set(a("text"),"Subtitles")
+          sub.set(a("visibility"),"visible")
+          panel.set(a("background"),"@drawable/reflite_panel")
+          panel.set(a("padding"),"8dp")
+          order=["rewindButton","playPauseButton","forwardButton","audioSettingsButton","subtitleButton","refliteScalerButton","seekSettingsButton"]
+          for id in order:
+              b=find(id)
+              panel.remove(b)
+              panel.append(b)
+              b.set(a("background"),"@drawable/reflite_control")
+              b.set(a("textColor"),"@color/reflite_control_text")
+              b.set(a("textAllCaps"),"false")
+              b.set(a("textSize"),"14sp")
+              b.set(a("minWidth"),"64dp")
+              b.set(a("paddingStart"),"10dp")
+              b.set(a("paddingEnd"),"10dp")
+              b.set(a("layout_margin"),"3dp")
+          find("seekSettingsButton").set(a("text"),"Settings")
+          tree.write(p,encoding="utf-8",xml_declaration=True)
+          for folder in ["drawable","color"]:
+              (root/"res"/folder).mkdir(exist_ok=True)
+          (root/"res/drawable/reflite_panel.xml").write_text('<shape xmlns:android="'+ns+'"><solid android:color="#D0101010"/><corners android:radius="12dp"/></shape>')
+          (root/"res/drawable/reflite_control.xml").write_text('<selector xmlns:android="'+ns+'"><item android:state_focused="true"><shape><solid android:color="#EEEEEE"/><corners android:radius="8dp"/></shape></item><item><shape><solid android:color="#303030"/><corners android:radius="8dp"/></shape></item></selector>')
+          (root/"res/color/reflite_control_text.xml").write_text('<selector xmlns:android="'+ns+'"><item android:state_focused="true" android:color="#111111"/><item android:color="#EEEEEE"/></selector>')
+          p=root/"java/com/example/liteplayer/MainActivity.kt"
+          s=p.read_text()
+          s=s.replace('.setNeutralButton("Size") { _, _ -> showSubtitleSizeDialog() }','.setNeutralButton("Style") { _, _ -> showSubtitleStyleMenu() }')
+          anchor="private fun showSubtitleSizeDialog() {"
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''private fun showSubtitleStyleMenu() {
+                  val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+                  val names = arrayOf("Size", "Colour", "Outline / shadow", "Background", "Vertical position", "Reset style")
+                  AlertDialog.Builder(this).setTitle("Subtitle style").setItems(names) { _, which ->
+                      when (which) {
+                          0 -> showSubtitleSizeDialog()
+                          5 -> {
+                              prefs.edit().remove("subColour").remove("subEdge").remove("subBg").remove("subPosition").remove("subSizeV2").remove("subSize").apply()
+                              restoreSubtitleStyleAfterRefresh()
+                          }
+                          else -> {
+                              val keys = arrayOf("", "subColour", "subEdge", "subBg", "subPosition")
+                              val options = when (which) {
+                                  1 -> arrayOf("White", "Yellow", "Light grey")
+                                  2 -> arrayOf("Outline", "Shadow", "None")
+                                  3 -> arrayOf("Transparent", "Translucent", "Black")
+                                  else -> arrayOf("Default", "Higher", "Lower")
+                              }
+                              val key = keys[which]
+                              AlertDialog.Builder(this).setTitle(names[which])
+                                  .setSingleChoiceItems(options, prefs.getInt(key, 0)) { d, value ->
+                                      prefs.edit().putInt(key, value).apply()
+                                      restoreSubtitleStyleAfterRefresh()
+                                      d.dismiss()
+                                  }.setNegativeButton("Cancel", null).show()
+                          }
+                      }
+                  }.setNegativeButton("Cancel", null).show()
+              }
+
+              private fun applyCustomSubtitleStyle(view: androidx.media3.ui.SubtitleView) {
+                  val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+                  val colour = when (prefs.getInt("subColour", 0)) { 1 -> Color.YELLOW; 2 -> Color.LTGRAY; else -> Color.WHITE }
+                  val edge = when (prefs.getInt("subEdge", 0)) { 1 -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW; 2 -> CaptionStyleCompat.EDGE_TYPE_NONE; else -> CaptionStyleCompat.EDGE_TYPE_OUTLINE }
+                  val bg = when (prefs.getInt("subBg", 0)) { 1 -> 0x99000000.toInt(); 2 -> Color.BLACK; else -> Color.TRANSPARENT }
+                  view.setStyle(CaptionStyleCompat(colour, bg, Color.TRANSPARENT, edge, Color.BLACK, null))
+                  view.setBottomPaddingFraction(when (prefs.getInt("subPosition", 0)) { 1 -> 0.14f; 2 -> 0.03f; else -> 0.08f })
+              }
+
+              private fun showSubtitleSizeDialog() {''')
+          for anchor in ["setFractionalTextSize(subtitleSizes[idx])","setFractionalTextSize(subtitleSizes[selectedSubtitleIndex()])"]:
+              assert s.count(anchor)==1,(anchor,s.count(anchor))
+              s=s.replace(anchor,anchor+"\n            applyCustomSubtitleStyle(this)")
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -308,18 +402,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC2-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-UI-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC2-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC2-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC2-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-UI-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-UI-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-UI-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC2-Test-APK
-          path: dist/Reflite-RC2-Test.apk
+          name: Reflite-UI-Test-APK
+          path: dist/Reflite-UI-Test.apk
