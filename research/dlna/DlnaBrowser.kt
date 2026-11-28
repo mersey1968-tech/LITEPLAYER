@@ -17,10 +17,13 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
     private fun xml(bytes:ByteArray):Document {
         val f=DocumentBuilderFactory.newInstance()
         f.isNamespaceAware=true
-        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)
-        f.setFeature("http://xml.org/sax/features/external-general-entities",false)
-        f.setFeature("http://xml.org/sax/features/external-parameter-entities",false)
-        return f.newDocumentBuilder().parse(bytes.inputStream())
+        runCatching { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true) }
+        runCatching { f.setFeature("http://xml.org/sax/features/external-general-entities",false) }
+        runCatching { f.setFeature("http://xml.org/sax/features/external-parameter-entities",false) }
+        require(!String(bytes, Charsets.UTF_8).contains("<!DOCTYPE",true)) { "DOCTYPE rejected" }
+        val builder=f.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> org.xml.sax.InputSource(java.io.StringReader("")) }
+        return builder.parse(bytes.inputStream())
     }
     private fun Element.field(name:String):String =
         getElementsByTagNameNS("*",name).item(0)?.textContent?.trim().orEmpty()
@@ -85,14 +88,15 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
                 }
             }finally{sockets.forEach{it.close()}}
         }finally{if(lock?.isHeld==true)lock.release()}
+        val errors=mutableListOf<String>()
         val servers=locations.mapNotNull { location -> runCatching {
             val u=URL(location);val root=xml(request(u)).documentElement
             val base=root.field("URLBase").takeIf{it.isNotBlank()}?.let{URL(it)}?:u
             val services=root.getElementsByTagNameNS("*","service")
             val service=(0 until services.length).map{services.item(it) as Element}.first{it.field("serviceType").contains(":ContentDirectory:")}
             Server(root.field("friendlyName").ifBlank{u.host},URL(base,service.field("controlURL")),service.field("serviceType"))
-        }.getOrNull() }
-        if(servers.isEmpty())throw IllegalStateException("SSDP responses: "+locations.size+"; usable media servers: 0")
+        }.onFailure { errors.add(location+" : "+(it.message?:it.javaClass.simpleName)) }.getOrNull() }
+        if(servers.isEmpty())throw IllegalStateException("SSDP responses: "+locations.size+"; usable media servers: 0\n"+errors.take(5).joinToString("\n"))
         return servers.distinctBy{it.control.toString()}
     }
     private fun browse(s:Server,id:String):List<Item>{
