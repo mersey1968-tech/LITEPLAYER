@@ -3,6 +3,9 @@ on:
   push:
     branches: [reflite-dlna-test]
   workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -277,3 +280,13 @@ jobs:
         with:
           name: Reflite-DLNA-Buffer-V8-APK
           path: dist/Reflite-DLNA-Buffer-V8.apk
+      - name: Replace public RC1 APK with exact tested V8 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p tested
+          gh run download 46165938282 --repo "$GITHUB_REPOSITORY" --name Reflite-DLNA-Buffer-V8-APK --dir tested
+          cp tested/Reflite-DLNA-Buffer-V8.apk tested/Reflite-RC1.apk
+          gh release upload Reflite-RC1 tested/Reflite-RC1.apk --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view Reflite-RC1 --repo "$GITHUB_REPOSITORY" --json assets
