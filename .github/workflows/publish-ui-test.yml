@@ -1,0 +1,18 @@
+name: Publish UI test
+on:
+  push:
+    branches: [reflite-ui-test]
+    paths: [.github/workflows/publish-ui-test.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46188948331 --name Reflite-UI-Test-APK --dir /tmp/ui
+          gh release create Reflite-UI-Test /tmp/ui/Reflite-UI-Test.apk --target 29c90a644adadb4ad8d60b1e52986a40049af06c --prerelease --title "Reflite UI Test" --notes "Minimal playback controls and expanded subtitle styling. Separate test release."
