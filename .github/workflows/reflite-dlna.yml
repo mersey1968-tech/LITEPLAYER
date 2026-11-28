@@ -156,6 +156,7 @@ jobs:
           layout=p.read_text()
           import re
           layout,n=re.subn(r'(?i)Network shares \(SMB / NAS\)', "Network shares (SMB / NAS / DLNA)", layout)
+          layout=re.sub(r'(?i)Designed for Shield TV[^"<]*', 'DESIGNED FOR SHIELD TV', layout)
           p.write_text(layout)
           p=Path("proj/app/src/main/AndroidManifest.xml")
           s=p.read_text()
@@ -242,18 +243,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Menu-V5.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Menu-V6.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-DLNA-Menu-V5.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Menu-V5.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Menu-V5.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-DLNA-Menu-V6.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Menu-V6.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Menu-V6.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-DLNA-Menu-V5-APK
-          path: dist/Reflite-DLNA-Menu-V5.apk
+          name: Reflite-DLNA-Menu-V6-APK
+          path: dist/Reflite-DLNA-Menu-V6.apk
