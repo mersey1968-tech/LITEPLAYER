@@ -1,0 +1,18 @@
+name: Publish icon UI
+on:
+  push:
+    branches: [reflite-icon-ui]
+    paths: [.github/workflows/publish-icon-ui.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46193122931 --name Reflite-Icon-UI-APK --dir /tmp/ui
+          gh release create Reflite-Icon-UI /tmp/ui/Reflite-Icon-UI.apk --target 2d56e77741a943801ab0bd63cf8b4cbaf69e11a1 --prerelease --title "Reflite Icon UI" --notes "Icon toolbar and live playback timeline test."
