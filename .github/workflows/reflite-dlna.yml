@@ -1,0 +1,240 @@
+name: Reflite DLNA Test
+on:
+  push:
+    branches: [reflite-dlna-test]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack stable Android project
+        run: unzip -q LitePlayer.zip -d proj
+      - name: Overlay original stable player implementation
+        run: |
+          cp source-review/app/src/main/java/com/example/liteplayer/MainActivity.kt proj/app/src/main/java/com/example/liteplayer/MainActivity.kt
+          cp source-review/app/src/main/java/com/example/liteplayer/audio/IecAudioOutput.kt proj/app/src/main/java/com/example/liteplayer/audio/IecAudioOutput.kt
+          cp source-review/app/src/main/java/com/example/liteplayer/SmbAccess.kt proj/app/src/main/java/com/example/liteplayer/SmbAccess.kt
+          cp source-review/app/src/main/res/layout/activity_main.xml proj/app/src/main/res/layout/activity_main.xml
+          sed -i '/^dependencies {/a\    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")' proj/app/build.gradle.kts
+      - name: Isolate Reflite identity and stage research shader
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          g=Path("proj/app/build.gradle.kts")
+          s=g.read_text()
+          s,n=re.subn(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.example.reflite.experimental"', s, count=1)
+          if n!=1: raise RuntimeError("Could not assign independent Reflite app ID")
+          g.write_text(s)
+          m=Path("proj/app/src/main/AndroidManifest.xml")
+          x=m.read_text()
+          x,n=re.subn(r'android:label\s*=\s*"[^"]+"', 'android:label="Reflite"', x, count=1)
+          if n!=1: raise RuntimeError("Could not assign Reflite launcher label")
+          m.write_text(x)
+          shader=Path("proj/app/src/main/assets/reflite")
+          shader.mkdir(parents=True,exist_ok=True)
+          (shader/"low_ringing_6tap.frag").write_bytes(Path("research/referencescaler/low_ringing_6tap.frag").read_bytes())
+          assert "com.example.reflite.experimental" in g.read_text()
+          assert 'android:label="Reflite"' in m.read_text()
+          print("Reflite app ID, launcher label, research shader staged")
+          PY
+      - name: Add opt-in GPU renderer in isolated test copy
+        run: python3 research/referencescaler/patch_gpu.py
+      - name: Install FSRCNNX trained neural inference and shader
+        run: |
+          mkdir -p proj/app/src/main/assets/reflite
+          cp research/fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl proj/app/src/main/assets/reflite/
+          cp research/fsrcnnx/FSRCNNX_x2_16-0-4-1.glsl proj/app/src/main/assets/reflite/
+          cp research/fsrcnnx/FsrcnnxPipeline.kt proj/app/src/main/java/com/example/liteplayer/
+          test -s proj/app/src/main/assets/reflite/FSRCNNX_x2_8-0-4-1.glsl
+          grep -q 'FsrcnnxPipeline' proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt
+      - name: Give GPU test its own app identity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          g=Path("proj/app/build.gradle.kts")
+          text=g.read_text()
+          assert 'com.example.reflite.experimental' in text
+          g.write_text(text.replace('com.example.reflite.experimental','com.example.reflite.gputest'))
+          m=Path("proj/app/src/main/AndroidManifest.xml")
+          text=m.read_text()
+          assert 'android:label="Reflite"' in text
+          m.write_text(text.replace('android:label="Reflite"','android:label="Reflite"'))
+          PY
+      - name: Apply stable neural SDR, subtitle overlay and persistent setting fixes
+        run: python3 research/referencescaler/patch_sdr_clean.py
+      - name: Render subtitles above neural surface
+        run: python3 research/referencescaler/patch_subtitles_overlay.py
+      - name: Stage natural-detail neural reconstruction
+        run: python3 research/fsrcnnx/patch_natural_detail.py
+      - name: Stage automatic gentle TV episode cleanup without additional settings
+        run: python3 research/fsrcnnx/patch_auto_tv_cleanup.py
+      - name: Protect neural input detail and reconstruct 720p to 4K
+        run: python3 research/fsrcnnx/patch_720p_1080p_quality.py
+      - name: Gentle local midtone contrast for depth without extra settings
+        run: python3 research/fsrcnnx/patch_tv_microcontrast.py
+      - name: Fix Back navigation when playback controls visible
+        run: python3 research/referencescaler/patch_back_controls.py
+      - name: Fix 1080p presentation and stop playback on exit; increase real neural detail
+        run: python3 research/fsrcnnx/patch_playback_and_real_detail.py
+      - name: Enable more capable FSRCNNX 16-channel trained model for 540p and 720p
+        run: python3 research/fsrcnnx/patch_v2_16channel.py
+      - name: Prime neural shaders and refine 720p detail and microcontrast
+        run: python3 research/fsrcnnx/patch_v2_warmup_detail.py
+      - name: Improve local black depth without clipping shadows
+        run: python3 research/fsrcnnx/patch_v2_richer_blacks.py
+      - name: Enhance 720p learned texture and image depth without added GPU texture reads
+        run: python3 research/fsrcnnx/patch_v2_picture_depth_720.py
+      - name: Correct 25 fps frame rate matching to 50 Hz without modifying picture quality
+        run: python3 research/referencescaler/patch_afr_25_to_50.py
+      - name: Reuse RGBA16F neural framebuffer targets after dependency last-use
+        run: python3 research/fsrcnnx/patch_dependency_buffer_reuse.py
+      - name: Synchronize 1080p neural surface readiness without changing 720p or audio sinks
+        run: python3 research/fsrcnnx/patch_1080_startup_surface_sync.py
+      - name: Apply precision sync and preserve neural texture filtering
+        run: python3 research/fsrcnnx/patch_precision_sync.py
+      - name: One-time backward seek after neural activation; retain contrast
+        run: python3 research/fsrcnnx/patch_completed_frame_contrast.py
+      - name: Cache shader locations and reduce redundant viewport updates
+        run: python3 research/fsrcnnx/patch_gl_cache.py
+      - name: Reuse duplicate neural inference and cache scalar uniform values
+        run: python3 research/fsrcnnx/patch_reuse_draw.py
+      - name: Strengthen 720p detail and remove unreachable legacy helpers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"FsrcnnxPipeline.kt"
+          s=p.read_text()
+          s=once(s,"float tvTextureStrength=1.0+0.21*", "float tvTextureStrength=1.0+1.55*")
+          s=once(s,"textureGate,-.024,.024);","textureGate,-mix(.024,.045,1.0-smoothstep(770.0,910.0,uOriginalFrameHeight)),\n                    mix(.024,.045,1.0-smoothstep(770.0,910.0,uOriginalFrameHeight)));")
+          s=once(s,"rgb=mix(rawRgb,weighted/total,0.22*detailProtection);","rgb=mix(rawRgb,weighted/total,mix(0.22,0.08,1.0-smoothstep(770.0,910.0,uOriginalFrameHeight))*detailProtection);")
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          # Remove only uncalled private methods and constants; preserve
+          # field initialization, frame scheduling and resource lifetimes.
+          start=s.index("    private fun ensureFramebuffer(")
+          end=s.index("    private fun fail(",start)
+          s=s[:start]+s[end:]
+          start=s.index("    companion object {")
+          s=s[:start]+"}\n"
+          p.write_text(s)
+          print("720p detail and dead helpers staged on Reuse Draw; timing unchanged")
+          PY
+      - name: Remove obsolete code and optimize stage bindings without changing picture
+        run: python3 research/fsrcnnx/patch_detailsafe_cleanup.py
+      - name: Apply fixed-phase reconstruction
+        run: python3 research/fsrcnnx/patch_polyphase.py
+      - name: Install causal temporal reconstruction
+        run: python3 research/fsrcnnx/patch_temporal720.py
+      - name: Install independent 1080p cinema renderer
+        run: python3 research/fsrcnnx/patch_temporal1080.py
+      - name: Restore Cinema frame rate matching
+        run: python3 research/fsrcnnx/patch_cinema_afr.py
+      - name: Disable debugging without shrinking or obfuscating
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          if re.search(r'\bdebug\s*\{',s):
+              s=re.sub(r'(\bdebug\s*\{)',r'\1\n            isDebuggable = false\n            isMinifyEnabled = false\n            isShrinkResources = false',s,count=1)
+          elif re.search(r'\bbuildTypes\s*\{',s):
+              s=re.sub(r'(\bbuildTypes\s*\{)',r'\1\n        debug {\n            isDebuggable = false\n            isMinifyEnabled = false\n            isShrinkResources = false\n        }',s,count=1)
+          else:
+              s=re.sub(r'(\bandroid\s*\{)',r'\1\n    buildTypes { debug { isDebuggable = false; isMinifyEnabled = false; isShrinkResources = false } }',s,count=1)
+          s=re.sub(r'isMinifyEnabled\s*=\s*true','isMinifyEnabled = false',s)
+          s=re.sub(r'isShrinkResources\s*=\s*true','isShrinkResources = false',s)
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          s=re.sub(r'\s+android:debuggable="[^"]*"','',s)
+          p.write_text(s)
+          # Suppress standalone app-owned Log calls, without touching shader
+          # strings, failure handling, user-facing errors or playback logic.
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          count=0
+          for p in root.rglob("*.kt"):
+              s=p.read_text()
+              matches=list(re.finditer(r'(?m)^([ \t]*)(?:android\.util\.)?Log\.[vdiewtf]\(',s))
+              for m in reversed(matches):
+                  i=m.end(); depth=1; quote=None; escaped=False
+                  while i<len(s) and depth:
+                      c=s[i]
+                      if quote:
+                          if escaped: escaped=False
+                          elif c=='\\': escaped=True
+                          elif c==quote: quote=None
+                      elif c in ('"',"'"): quote=c
+                      elif c=='(': depth+=1
+                      elif c==')': depth-=1
+                      i+=1
+                  if depth==0 and not s[i:s.find('\n',i) if '\n' in s[i:] else len(s)].strip():
+                      s=s[:m.start()]+m[1]+"Unit"+s[i:]
+                      count+=1
+              p.write_text(s)
+          print("Removed standalone application diagnostic log calls:",count)
+          PY
+      - name: Add isolated DLNA browser after all baseline patches
+        run: |
+          cp research/dlna/DlnaBrowser.kt proj/app/src/main/java/com/example/liteplayer/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          old='findViewById<Button>(R.id.networkFilesButton).setOnClickListener { scanForSmb() }'
+          assert s.count(old)==1
+          s=s.replace(old,'''findViewById<Button>(R.id.networkFilesButton).setOnClickListener {
+              AlertDialog.Builder(this).setTitle("Network files")
+                  .setItems(arrayOf("SMB shares", "DLNA servers")) { _, choice ->
+                      if (choice == 0) scanForSmb()
+                      else DlnaBrowser(this) { next ->
+                          releasePlayer()
+                          rememberRecent(next)
+                          openStandalone(next)
+                      }.open()
+                  }.setNegativeButton("Cancel", null).show()
+          }''')
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          s=s.replace('<application','<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    <application',1)
+          p.write_text(s)
+          PY
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build Reflite APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+      - name: Preserve distinct APK filename
+        run: |
+          mkdir -p dist
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Test.apk
+      - name: Verify APK ZIP alignment and signing
+        run: |
+          set -eu
+          BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
+          test -x "$BT"
+          "$BT" -c -v 4 dist/Reflite-DLNA-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Test.apk | grep -q application-debuggable; then
+            echo "Unexpected debuggable APK"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reflite-DLNA-Test-APK
+          path: dist/Reflite-DLNA-Test.apk
