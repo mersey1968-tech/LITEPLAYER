@@ -203,8 +203,7 @@ jobs:
                       else DlnaBrowser(this) { next ->
                           releasePlayer()
                           rememberRecent(next)
-                          openStandalone(next)
-                          dlnaPlayback = true
+                          openStandalone(next, true)
                       }.also { activeDlnaBrowser = it }.open()
                   }.setNegativeButton("Cancel", null).show()
           }''')
@@ -212,8 +211,8 @@ jobs:
           assert s.count(anchor)==1
           s=s.replace(anchor,'''private var dlnaPlayback = false
               private var activeDlnaBrowser: DlnaBrowser? = null
-              private fun openStandalone(next: Uri) {
-                  dlnaPlayback = false''')
+              private fun openStandalone(next: Uri, fromDlna: Boolean = false) {
+                  dlnaPlayback = fromDlna''')
           anchor='showHome()\n            if (smbFolder != null && smbAccess != null) {'
           assert s.count(anchor)==1
           s=s.replace(anchor,'''val returnToDlna = dlnaPlayback
@@ -221,7 +220,27 @@ jobs:
                       showHome()
                       if (returnToDlna && activeDlnaBrowser?.resume() == true) return
                       if (smbFolder != null && smbAccess != null) {''')
+          anchor='val loadControl = DefaultLoadControl.Builder()'
+          assert s.count(anchor)==1
+          start=s.index(anchor)
+          end=s.index('val builder = ExoPlayer.Builder',start)
+          block=s[start:end]
+          assert block.count('u.scheme == "smb"')==4
+          block=block.replace('u.scheme == "smb"','(u.scheme == "smb" || dlnaPlayback)')
+          s=s[:start]+block+s[end:]
+          anchor='builder.setMediaSourceFactory(DefaultMediaSourceFactory(access.factory()))'
+          assert s.count(anchor)==1
+          s=s.replace(anchor+'\n        }',anchor+''' 
+                  } else if (dlnaPlayback) {
+                      val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                          .setConnectTimeoutMs(15000)
+                          .setReadTimeoutMs(30000)
+                      builder.setMediaSourceFactory(DefaultMediaSourceFactory(http))
+                  }''')
           p.write_text(s)
+          p=Path("proj/app/src/main/res/layout/activity_main.xml")
+          layout=p.read_text().replace("Network shares (SMB / NAS)", "Network shares (SMB / NAS / DLNA)").replace("Designed for Shield TV  •  D-pad navigation", "DESIGNED FOR SHIELD TV")
+          p.write_text(layout)
           p=Path("proj/app/src/main/AndroidManifest.xml")
           s=p.read_text()
           s=s.replace('<application','<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    <application',1)
@@ -243,18 +262,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Playback-V7.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Buffer-V8.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-DLNA-Playback-V7.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Playback-V7.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Playback-V7.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-DLNA-Buffer-V8.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Buffer-V8.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Buffer-V8.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-DLNA-Playback-V7-APK
-          path: dist/Reflite-DLNA-Playback-V7.apk
+          name: Reflite-DLNA-Buffer-V8-APK
+          path: dist/Reflite-DLNA-Buffer-V8.apk
