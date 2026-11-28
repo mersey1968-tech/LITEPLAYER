@@ -143,10 +143,12 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
         if(servers.isEmpty())AlertDialog.Builder(activity).setTitle("DLNA").setMessage("No media servers found").setPositiveButton("OK",null).show()
         else AlertDialog.Builder(activity).setTitle("DLNA servers").setItems(servers.map{it.name}.toTypedArray()){_,i->folder(servers[i],"0",emptyList())}.setNegativeButton("Cancel",null).show()
     }}
+    private var resumeFolder: (() -> Unit)? = null
+    fun resume(): Boolean { val action=resumeFolder ?: return false; action(); return true }
     private fun folder(s:Server,id:String,parents:List<String>){
         work("Browsing "+s.name,{browse(s,id)}){items->
             AlertDialog.Builder(activity).setTitle(s.name).setItems(items.map{if(it.folder)"[Folder] "+it.title else it.title}.toTypedArray()){_,i->
-                val item=items[i];if(item.folder)folder(s,item.id,parents+id)else item.url?.let{play(Uri.parse(it))}
+                val item=items[i];if(item.folder)folder(s,item.id,parents+id)else item.url?.let{resumeFolder={folder(s,id,parents)};play(Uri.parse(it))}
             }.setNegativeButton("Back"){_,_->if(parents.isEmpty())open()else folder(s,parents.last(),parents.dropLast(1))}.show()
         }
     }
