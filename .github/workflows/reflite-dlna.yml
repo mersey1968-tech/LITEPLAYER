@@ -194,13 +194,27 @@ jobs:
               AlertDialog.Builder(this).setTitle("Network files")
                   .setItems(arrayOf("SMB shares", "DLNA servers")) { _, choice ->
                       if (choice == 0) scanForSmb()
-                      else DlnaBrowser(this) { next ->
+                      else dlnaBrowser.open()
+                  }.setNegativeButton("Cancel", null).show()
+          }''')
+          anchor='private fun openStandalone(next: Uri) {'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''private var dlnaPlayback = false
+              private val dlnaBrowser by lazy { DlnaBrowser(this) { next ->
                           releasePlayer()
                           rememberRecent(next)
                           openStandalone(next)
-                      }.open()
-                  }.setNegativeButton("Cancel", null).show()
-          }''')
+                          dlnaPlayback = true
+                      } }
+              private fun openStandalone(next: Uri) {
+                  dlnaPlayback = false''')
+          anchor='showHome()\\n            if (smbFolder != null && smbAccess != null) {'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''val returnToDlna = dlnaPlayback
+                      dlnaPlayback = false
+                      showHome()
+                      if (returnToDlna && dlnaBrowser.resume()) return
+                      if (smbFolder != null && smbAccess != null) {''')
           p.write_text(s)
           p=Path("proj/app/src/main/AndroidManifest.xml")
           s=p.read_text()
@@ -223,18 +237,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Back-V4.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-DLNA-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-DLNA-Back-V4.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Back-V4.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Back-V4.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-DLNA-Test-APK
-          path: dist/Reflite-DLNA-Test.apk
+          name: Reflite-DLNA-Back-V4-APK
+          path: dist/Reflite-DLNA-Back-V4.apk
