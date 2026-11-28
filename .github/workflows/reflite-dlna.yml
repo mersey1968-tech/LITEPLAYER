@@ -152,6 +152,11 @@ jobs:
           s=re.sub(r'isMinifyEnabled\s*=\s*true','isMinifyEnabled = false',s)
           s=re.sub(r'isShrinkResources\s*=\s*true','isShrinkResources = false',s)
           p.write_text(s)
+          p=Path("proj/app/src/main/res/layout/activity_main.xml")
+          layout=p.read_text()
+          import re
+          layout,n=re.subn(r'(?i)Network shares \(SMB / NAS\)', "Network shares (SMB / NAS / DLNA)", layout)
+          p.write_text(layout)
           p=Path("proj/app/src/main/AndroidManifest.xml")
           s=p.read_text()
           s=re.sub(r'\s+android:debuggable="[^"]*"','',s)
@@ -191,8 +196,8 @@ jobs:
           old='findViewById<Button>(R.id.networkFilesButton).setOnClickListener { scanForSmb() }'
           assert s.count(old)==1
           s=s.replace(old,'''findViewById<Button>(R.id.networkFilesButton).setOnClickListener {
-              AlertDialog.Builder(this).setTitle("Network files")
-                  .setItems(arrayOf("SMB shares", "DLNA servers")) { _, choice ->
+              AlertDialog.Builder(this).setTitle("Network shares")
+                  .setItems(arrayOf("SMB / NAS", "DLNA / UPnP")) { _, choice ->
                       if (choice == 0) scanForSmb()
                       else dlnaBrowser.open()
                   }.setNegativeButton("Cancel", null).show()
@@ -237,18 +242,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Back-V4.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DLNA-Menu-V5.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-DLNA-Back-V4.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Back-V4.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Back-V4.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-DLNA-Menu-V5.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DLNA-Menu-V5.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DLNA-Menu-V5.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-DLNA-Back-V4-APK
-          path: dist/Reflite-DLNA-Back-V4.apk
+          name: Reflite-DLNA-Menu-V5-APK
+          path: dist/Reflite-DLNA-Menu-V5.apk
