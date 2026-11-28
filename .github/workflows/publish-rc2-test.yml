@@ -1,0 +1,20 @@
+name: Publish RC2 test
+on:
+  push:
+    branches: [reflite-rc2-test]
+    paths: [.github/workflows/publish-rc2-test.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46187953450 --name Reflite-RC2-Test-APK --dir /tmp/rc2
+          find /tmp/rc2 -name '*.apk'
+          cp "$(find /tmp/rc2 -name '*.apk' -print -quit)" /tmp/Reflite-RC2-Test.apk
+          gh release create Reflite-RC2-Test /tmp/Reflite-RC2-Test.apk --target 8a092df06912dae5626a1872e1befe20be7123b5 --prerelease --title "Reflite RC2 Test" --notes "Subtitle track selection and display readiness compatibility test. RC1 remains unchanged."
