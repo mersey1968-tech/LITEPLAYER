@@ -48,26 +48,52 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
         val wifi=activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val lock=wifi?.createMulticastLock("reflite-dlna")
         try {
-            lock?.acquire()
-            DatagramSocket().use { s ->
-                s.soTimeout=350
-                val q=("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n").toByteArray()
-                s.send(DatagramPacket(q,q.size,InetAddress.getByName("239.255.255.250"),1900))
-                val end=SystemClock.elapsedRealtime()+3000
-                while(SystemClock.elapsedRealtime()<end && locations.size<24){
-                    val p=DatagramPacket(ByteArray(8192),8192)
-                    try{s.receive(p)}catch(e:SocketTimeoutException){continue}
-                    String(p.data,0,p.length).lineSequence().firstOrNull{it.startsWith("location:",true)}?.substringAfter(':')?.trim()?.let{locations.add(it)}
+            runCatching { lock?.acquire() }
+            val sockets=mutableListOf<DatagramSocket>()
+            try {
+                val interfaces=NetworkInterface.getNetworkInterfaces()
+                while(interfaces.hasMoreElements()){
+                    val nic=interfaces.nextElement()
+                    if(!nic.isUp||nic.isLoopback)continue
+                    val addresses=nic.inetAddresses
+                    while(addresses.hasMoreElements()){
+                        val addr=addresses.nextElement()
+                        if(addr is Inet4Address && !addr.isLoopbackAddress){
+                            runCatching { sockets.add(DatagramSocket(InetSocketAddress(addr,0))) }
+                        }
+                    }
                 }
-            }
+                if(sockets.isEmpty())sockets.add(DatagramSocket())
+                val targets=listOf("ssdp:all","upnp:rootdevice","urn:schemas-upnp-org:device:MediaServer:1","urn:schemas-upnp-org:service:ContentDirectory:1")
+                val group=InetAddress.getByName("239.255.255.250")
+                fun send(){
+                    for(socket in sockets)for(target in targets){
+                        val q=("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: "+target+"\r\n\r\n").toByteArray()
+                        runCatching{socket.send(DatagramPacket(q,q.size,group,1900))}
+                    }
+                }
+                sockets.forEach{it.soTimeout=100}
+                val end=SystemClock.elapsedRealtime()+8000
+                var nextSend=0L
+                while(SystemClock.elapsedRealtime()<end && locations.size<64){
+                    if(SystemClock.elapsedRealtime()>=nextSend){send();nextSend=SystemClock.elapsedRealtime()+2000}
+                    for(socket in sockets){
+                        val p=DatagramPacket(ByteArray(8192),8192)
+                        try{socket.receive(p)}catch(e:SocketTimeoutException){continue}
+                        String(p.data,0,p.length).lineSequence().firstOrNull{it.startsWith("location:",true)}?.substringAfter(':')?.trim()?.let{locations.add(it)}
+                    }
+                }
+            }finally{sockets.forEach{it.close()}}
         }finally{if(lock?.isHeld==true)lock.release()}
-        return locations.mapNotNull { location -> runCatching {
+        val servers=locations.mapNotNull { location -> runCatching {
             val u=URL(location);val root=xml(request(u)).documentElement
             val base=root.field("URLBase").takeIf{it.isNotBlank()}?.let{URL(it)}?:u
             val services=root.getElementsByTagNameNS("*","service")
             val service=(0 until services.length).map{services.item(it) as Element}.first{it.field("serviceType").contains(":ContentDirectory:")}
             Server(root.field("friendlyName").ifBlank{u.host},URL(base,service.field("controlURL")),service.field("serviceType"))
         }.getOrNull() }
+        if(servers.isEmpty())throw IllegalStateException("SSDP responses: "+locations.size+"; usable media servers: 0")
+        return servers.distinctBy{it.control.toString()}
     }
     private fun browse(s:Server,id:String):List<Item>{
         val safe=id.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
