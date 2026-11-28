@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-icon-ui]
+    branches: [reflite-compact-ui]
   workflow_dispatch:
 jobs:
   build:
@@ -402,14 +402,14 @@ jobs:
           panel=next(e for e in layout.iter() if e.get(a("id"))=="@+id/controlPanel")
           buttons=list(panel)
           for b in buttons: panel.remove(b)
-          for k,v in {"orientation":"vertical","layout_width":"match_parent","layout_marginBottom":"16dp","layout_marginStart":"24dp","layout_marginEnd":"24dp","padding":"12dp"}.items(): panel.set(a(k),v)
+          for k,v in {"orientation":"vertical","layout_width":"match_parent","layout_marginBottom":"16dp","layout_marginStart":"24dp","layout_marginEnd":"24dp","padding":"8dp"}.items(): panel.set(a(k),v)
           def child(parent,tag,attrs):
               return E.SubElement(parent,tag,{a(k):v for k,v in attrs.items()})
           child(panel,"ProgressBar",{"id":"@+id/toolbarProgress","layout_width":"match_parent","layout_height":"4dp","max":"1000","progressTint":"#FFFFFF","progressBackgroundTint":"#666666","indeterminate":"false"}).set("style","?android:attr/progressBarStyleHorizontal")
-          times=child(panel,"LinearLayout",{"layout_width":"match_parent","layout_height":"wrap_content","orientation":"horizontal","layout_marginTop":"6dp"})
+          times=child(panel,"LinearLayout",{"layout_width":"match_parent","layout_height":"wrap_content","orientation":"horizontal","layout_marginTop":"3dp"})
           for id,gravity in [("toolbarElapsed","start"),("toolbarDuration","end")]:
-              child(times,"TextView",{"id":"@+id/"+id,"layout_width":"0dp","layout_weight":"1","layout_height":"wrap_content","gravity":gravity,"textColor":"#BBBBBB","textSize":"14sp","text":"00:00"})
-          row=child(panel,"LinearLayout",{"layout_width":"match_parent","layout_height":"wrap_content","orientation":"horizontal","layout_marginTop":"8dp"})
+              child(times,"TextView",{"id":"@+id/"+id,"layout_width":"0dp","layout_weight":"1","layout_height":"wrap_content","gravity":gravity,"textColor":"#BBBBBB","textSize":"11sp","text":"00:00"})
+          row=child(panel,"LinearLayout",{"layout_width":"match_parent","layout_height":"wrap_content","orientation":"horizontal","layout_marginTop":"4dp"})
           icons={
           "rewindButton":"M11,5 L2,12 L11,19 Z M22,5 L13,12 L22,19 Z",
           "playPauseButton":"M7,5 H10 V19 H7 Z M14,5 H17 V19 H14 Z",
@@ -422,10 +422,10 @@ jobs:
           for b,label in zip(buttons,labels):
               id=b.get(a("id")).split("/")[-1]
               icon="toolbar_"+id.lower()
-              (root/"res/drawable"/(icon+".xml")).write_text('<vector xmlns:android="'+ns+'" android:width="26dp" android:height="26dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="'+icons[id]+'"/></vector>')
-              for k,v in {"layout_width":"0dp","layout_weight":"1","layout_height":"66dp","minWidth":"0dp","text":label,"drawableTop":"@drawable/"+icon,"drawableTint":"@color/reflite_control_text","drawablePadding":"4dp","gravity":"center","paddingStart":"0dp","paddingEnd":"0dp","paddingTop":"8dp","paddingBottom":"6dp"}.items(): b.set(a(k),v)
+              (root/"res/drawable"/(icon+".xml")).write_text('<vector xmlns:android="'+ns+'" android:width="20dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="'+icons[id]+'"/></vector>')
+              for k,v in {"layout_width":"0dp","layout_weight":"1","layout_height":"46dp","minWidth":"0dp","text":label,"drawableTop":"@drawable/"+icon,"drawableTint":"@color/reflite_control_text","drawablePadding":"2dp","gravity":"center","paddingStart":"0dp","paddingEnd":"0dp","paddingTop":"3dp","paddingBottom":"3dp","textSize":"11sp"}.items(): b.set(a(k),v)
               row.append(b)
-          (root/"res/drawable/toolbar_play.xml").write_text('<vector xmlns:android="'+ns+'" android:width="26dp" android:height="26dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6,3 L21,12 L6,21 Z"/></vector>')
+          (root/"res/drawable/toolbar_play.xml").write_text('<vector xmlns:android="'+ns+'" android:width="20dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6,3 L21,12 L6,21 Z"/></vector>')
           (root/"res/drawable/reflite_control.xml").write_text('<selector xmlns:android="'+ns+'"><item android:state_focused="true"><shape><solid android:color="#EEEEEE"/><corners android:radius="8dp"/></shape></item><item><shape><solid android:color="#00000000"/></shape></item></selector>')
           tree.write(p,encoding="utf-8",xml_declaration=True)
           p=root/"java/com/example/liteplayer/MainActivity.kt"
@@ -472,18 +472,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Icon-UI.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Compact-UI.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Icon-UI.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Icon-UI.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Icon-UI.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Compact-UI.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Compact-UI.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Compact-UI.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Icon-UI-APK
-          path: dist/Reflite-Icon-UI.apk
+          name: Reflite-Compact-UI-APK
+          path: dist/Reflite-Compact-UI.apk
