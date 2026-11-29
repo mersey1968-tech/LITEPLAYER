@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-compact-ui]
+    branches: [reflite-buffer-test]
   workflow_dispatch:
 jobs:
   build:
@@ -456,6 +456,34 @@ jobs:
           s=s.replace("controlPanel.visibility = View.GONE","controlPanel.removeCallbacks(toolbarTicker)\n        controlPanel.visibility = View.GONE")
           p.write_text(s)
           PY
+      - name: Buffer-only experiment and underrun logging
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          start=s.index("val loadControl = DefaultLoadControl.Builder()")
+          end=s.index("val builder = ExoPlayer.Builder",start)
+          b=s[start:end]
+          import re
+          b,n=re.subn(r'if \(\(u.scheme == "smb" \|\| dlnaPlayback\)\) ([\d_]+) else [\d_]+',r'\1',b)
+          assert n==4, b
+          b=b.replace(".build()",".setPrioritizeTimeOverSizeThresholds(true)\n            .build()")
+          s=s[:start]+b+s[end:]
+          anchor="private val audioAnalytics = object : AnalyticsListener {"
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+                  override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                      if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) {
+                          android.util.Log.i("RefliteBuffer", "state=$state bufferedMs=" + (player?.totalBufferedDuration ?: -1L))
+                      }
+                  }
+                  override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                      android.util.Log.i("RefliteBuffer", "dropped=$droppedFrames elapsedMs=$elapsedMs bufferedMs=" + (player?.totalBufferedDuration ?: -1L))
+                  }
+          ''')
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -472,18 +500,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Compact-UI.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Buffer-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Compact-UI.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Compact-UI.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Compact-UI.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Buffer-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Buffer-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Buffer-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Compact-UI-APK
-          path: dist/Reflite-Compact-UI.apk
+          name: Reflite-Buffer-Test-APK
+          path: dist/Reflite-Buffer-Test.apk
