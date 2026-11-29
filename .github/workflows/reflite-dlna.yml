@@ -850,7 +850,7 @@ jobs:
             vec3 chroma=rgb-vec3(Y);
             rgb=clamp(rgb+.18*chroma+vec3(.23*Y*(1.-Y)*(2.*Y-1.)),0.,1.);
             Y=dot(rgb,vec3(.2126,.7152,.0722));"""
-          a=re.escape(a).replace(r'\'+'\n',r'\s*') if False else r'\s+'.join(re.escape(x) for x in a.split())
+          a=r'\s+'.join(re.escape(x) for x in a.split())
           assert len(re.findall(a,s))==1
           p.write_text(re.sub(a,lambda _:b,s))
           PY
