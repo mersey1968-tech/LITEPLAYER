@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-diagnostics]
+    branches: [reflite-presentation-test]
   workflow_dispatch:
 jobs:
   build:
@@ -555,6 +555,54 @@ jobs:
                           '''+a)
           p.write_text(s)
           PY
+      - name: Measure frame submission cadence and EGL capabilities
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt")
+          s=p.read_text()
+          a="private var lastStamp = 0L"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+              private var lastFreshWall = 0L
+              @Volatile private var earlyIntervals = 0L
+              @Volatile private var lateIntervals = 0L
+              @Volatile private var sourceIrregular = 0L
+              @Volatile private var clockMatches = 0L
+              @Volatile private var eglTiming = "unchecked"
+          """)
+          a=' + timestampGaps'
+          assert s.count(a)==1
+          s=s.replace(a,a+''' +
+                      "\\nDraw intervals <30ms / >50ms: " + earlyIntervals + " / " + lateIntervals +
+                      "\\nSource intervals outside 35-45ms: " + sourceIrregular +
+                      "\\nTimestamp near monotonic clock: " + clockMatches +
+                      "\\nEGL timing: " + eglTiming''')
+          a="if (newFrame) fresh++"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+                      if (newFrame && srcH == 720) {
+                          val now = System.nanoTime()
+                          if (lastFreshWall != 0L) {
+                              val dt = now-lastFreshWall
+                              if (dt < 30000000L) earlyIntervals++
+                              if (dt > 50000000L) lateIntervals++
+                          }
+                          lastFreshWall = now
+                          if (eglTiming == "unchecked") {
+                              val ext = android.opengl.EGL14.eglQueryString(android.opengl.EGL14.eglGetCurrentDisplay(), android.opengl.EGL14.EGL_EXTENSIONS).orEmpty()
+                              eglTiming = "timestamps=" + ext.contains("EGL_ANDROID_get_frame_timestamps") +
+                                  ", presentation=" + ext.contains("EGL_ANDROID_presentation_time")
+                          }
+                      }
+          """)
+          a="lastStamp = stamp"
+          assert s.count(a)==1
+          s=s.replace(a,"""if (srcH == 720 && lastStamp > 0L && stamp-lastStamp !in 35000000L..45000000L) sourceIrregular++
+                          if (srcH == 720 && kotlin.math.abs(System.nanoTime()-stamp) < 250000000L) clockMatches++
+                          """+a)
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -571,18 +619,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Diagnostics.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Presentation-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Diagnostics.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Diagnostics.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Diagnostics.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Presentation-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Presentation-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Presentation-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Diagnostics-APK
-          path: dist/Reflite-Diagnostics.apk
+          name: Reflite-Presentation-Test-APK
+          path: dist/Reflite-Presentation-Test.apk
