@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rgb10-history-v2]
+    branches: [reflite-rgb10-cadence]
   workflow_dispatch:
 jobs:
   build:
@@ -827,10 +827,10 @@ jobs:
           p=root/"ReferenceScalerView.kt"
           s=p.read_text()
           assert s.count('scheduleMidpoint()\n                    measurePresentation()')==1
-          s=s.replace('scheduleMidpoint()\n                    measurePresentation()','scheduleMidpoint()')
+          s=s.replace('scheduleMidpoint()\n                    measurePresentation()','scheduleMidpoint()\n                    measurePresentation()')
           p.write_text(s)
           PY
-          rm -f proj/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libreflite_timing.so
+          test -s proj/app/src/main/jniLibs/arm64-v8a/libreflite_timing.so
       - name: Isolate display enhancement from reconstruction history
         run: |
           python3 - <<'PY'
@@ -1114,18 +1114,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RGB10-History.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RGB10-Cadence.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RGB10-History.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RGB10-History.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RGB10-History.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RGB10-Cadence.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RGB10-Cadence.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RGB10-Cadence.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RGB10-History-APK
-          path: dist/Reflite-RGB10-History.apk
+          name: Reflite-RGB10-Cadence-APK
+          path: dist/Reflite-RGB10-Cadence.apk
