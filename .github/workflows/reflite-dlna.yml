@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-recents-test]
+    branches: [reflite-plezy-history]
   workflow_dispatch:
 jobs:
   build:
@@ -956,24 +956,74 @@ jobs:
               '''+a)
           p.write_text(s)
           PY
+      - name: Record external playback history without storing session URLs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a="private fun showRecents() {"
+          assert s.count(a)==1
+          s=s.replace(a,'''private fun rememberExternalRecent(u: Uri, source: Intent) {
+                  val id = progressKey(u)
+                  val name = listOf("title","extra_title","display_name","android.intent.extra.TITLE")
+                      .firstNotNullOfOrNull { key -> (source.extras?.get(key) as? String)?.takeIf { it.isNotBlank() } }
+                      ?: u.lastPathSegment?.takeIf { it.contains(".") } ?: "External video"
+                  val prefs = getSharedPreferences("recent_files", MODE_PRIVATE)
+                  val current = runCatching { JSONArray(prefs.getString("items", "[]")) }.getOrDefault(JSONArray())
+                  val next = JSONArray()
+                  val entry = JSONObject().put("external", true).put("id", id).put("name", name.take(200))
+                  callingPackage?.let { entry.put("caller", it) }
+                  next.put(entry)
+                  for (i in 0 until current.length()) {
+                      val old = current.optJSONObject(i) ?: continue
+                      if (old.optString("id") != id && next.length() < 8) next.put(old)
+                  }
+                  prefs.edit().putString("items", next.toString()).apply()
+              }
+
+              private fun openExternalRecent(entry: JSONObject) {
+                  val caller = entry.optString("caller")
+                  val launch = if (caller.isNotBlank()) packageManager.getLeanbackLaunchIntentForPackage(caller)
+                      ?: packageManager.getLaunchIntentForPackage(caller) else null
+                  AlertDialog.Builder(this).setTitle(entry.optString("name"))
+                      .setMessage("Open the video again in its original app to obtain a fresh playback session. Your local resume bookmark is retained.")
+                      .setPositiveButton("OK") { _, _ -> if (launch != null) runCatching { startActivity(launch) } }
+                      .show()
+              }
+
+              '''+a)
+          a="if (path.isNotBlank()) reopenRecent(Uri.parse(path))"
+          assert s.count(a)==1
+          s=s.replace(a,'''val entry = items.optJSONObject(index)
+                          if (entry?.optBoolean("external") == true) openExternalRecent(entry)
+                          else if (path.isNotBlank()) reopenRecent(Uri.parse(path))''')
+          a="position = startingPosition(nextUri, intent)"
+          assert s.count(a)==1
+          s=s.replace(a,a+"\n            if (launchedExternally) rememberExternalRecent(nextUri, intent)")
+          a="if (uri == null) showHome() else homePanel.visibility = View.GONE"
+          assert s.count(a)==1
+          s=s.replace(a,a+"\n        if (launchedExternally) uri?.let { rememberExternalRecent(it, intent) }")
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Recents-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Plezy-History.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Recents-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Recents-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Recents-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Plezy-History.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Plezy-History.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Plezy-History.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Recents-Test-APK
-          path: dist/Reflite-Recents-Test.apk
+          name: Reflite-Plezy-History-APK
+          path: dist/Reflite-Plezy-History.apk
