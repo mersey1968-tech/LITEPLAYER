@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-buffer-test]
+    branches: [reflite-diagnostics]
   workflow_dispatch:
 jobs:
   build:
@@ -484,6 +484,77 @@ jobs:
           ''')
           p.write_text(s)
           PY
+      - name: On-screen rendering diagnostics
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          a="    private val pending = AtomicBoolean(false)"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+              private val arrivals = java.util.concurrent.atomic.AtomicLong()
+              @Volatile private var draws = 0L
+              @Volatile private var fresh = 0L
+              @Volatile private var overruns = 0L
+              @Volatile private var maxDrawNs = 0L
+              @Volatile private var totalDrawNs = 0L
+              @Volatile private var timestampGaps = 0L
+              private var lastStamp = 0L
+              fun diagnosticReport(): String {
+                  val n = draws.coerceAtLeast(1L)
+                  return "Source: " + srcW + "x" + srcH + "\\nFrame callbacks: " + arrivals.get() +
+                      "\\nGL draws: " + draws + "\\nFresh frames: " + fresh +
+                      "\\nDraws over 40ms: " + overruns + "\\nMean draw ms: " + (totalDrawNs / n / 1000000.0) +
+                      "\\nMax draw ms: " + (maxDrawNs / 1000000.0) + "\\nTimestamp gaps >60ms: " + timestampGaps
+              }
+          """)
+          a="pending.set(true); requestRender()"
+          assert s.count(a)==1
+          s=s.replace(a,"arrivals.incrementAndGet(); pending.set(true); requestRender()")
+          a="override fun onDrawFrame(gl: GL10?) {"
+          assert s.count(a)==1
+          s=s.replace(a,a+"\n        val drawStart = System.nanoTime()\n        draws++")
+          a="val newFrame = pending.getAndSet(false)"
+          assert s.count(a)==1
+          s=s.replace(a,a+"\n            if (newFrame) fresh++")
+          a="surfaceTexture?.updateTexImage()"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+                          val stamp = surfaceTexture?.timestamp ?: 0L
+                          if (lastStamp > 0L && stamp-lastStamp > 60000000L) timestampGaps++
+                          lastStamp = stamp
+          """)
+          a='} catch (ex: Throwable) { fail("GPU rendering failed: " + ex.message) }'
+          assert s.count(a)==1
+          s=s.replace(a,a+""" finally {
+                      val elapsed = System.nanoTime()-drawStart
+                      totalDrawNs += elapsed
+                      if (elapsed > maxDrawNs) maxDrawNs = elapsed
+                      if (elapsed > 40000000L) overruns++
+                  }""")
+          p.write_text(s)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          a='val items = arrayOf("Rewind: ${seekBackSeconds}s", "Forward: ${seekForwardSeconds}s")'
+          assert s.count(a)==1
+          s=s.replace(a,a[:-1]+', "Diagnostics")')
+          a='.setTitle("Skip intervals")'
+          s=s.replace(a,'.setTitle("Settings")')
+          a='val key = if (which == 0) "seekBack" else "seekForward"'
+          assert s.count(a)==1
+          s=s.replace(a,'''if (which == 2) {
+                              val report = (scalerView?.diagnosticReport() ?: "Scaler not active") +
+                                  "\\nDisplay Hz: " + (window.decorView.display?.refreshRate ?: 0f) +
+                                  "\\nBuffered ms: " + (player?.totalBufferedDuration ?: 0L)
+                              AlertDialog.Builder(this).setTitle("Playback diagnostics")
+                                  .setMessage(report).setPositiveButton("Close", null).show()
+                              return@setItems
+                          }
+                          '''+a)
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -500,18 +571,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Buffer-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Diagnostics.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Buffer-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Buffer-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Buffer-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Diagnostics.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Diagnostics.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Diagnostics.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Buffer-Test-APK
-          path: dist/Reflite-Buffer-Test.apk
+          name: Reflite-Diagnostics-APK
+          path: dist/Reflite-Diagnostics.apk
