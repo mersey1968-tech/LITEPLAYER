@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-presentation-test]
+    branches: [reflite-cadence-lock]
   workflow_dispatch:
 jobs:
   build:
@@ -603,6 +603,71 @@ jobs:
                           """+a)
           p.write_text(s)
           PY
+      - name: Experimental 25fps presentation grid
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt")
+          s=p.read_text()
+          a='private var lastFreshWall = 0L'
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+              @Volatile private var vsyncAnchor = 0L
+              @Volatile private var vsyncHz = 0f
+              private var targetNs = 0L
+              private var previousSourceNs = 0L
+              @Volatile private var pacedFrames = 0L
+              @Volatile private var reanchors = 0L
+              private var paceFresh = false
+              private val vsyncObserver = object : android.view.Choreographer.FrameCallback {
+                  override fun doFrame(frameTimeNanos: Long) {
+                      vsyncAnchor = frameTimeNanos
+                      vsyncHz = display?.refreshRate ?: 0f
+                      if (isAttachedToWindow) android.view.Choreographer.getInstance().postFrameCallback(this)
+                  }
+              }
+              override fun onAttachedToWindow() {
+                  super.onAttachedToWindow()
+                  android.view.Choreographer.getInstance().postFrameCallback(vsyncObserver)
+              }
+              override fun onDetachedFromWindow() {
+                  android.view.Choreographer.getInstance().removeFrameCallback(vsyncObserver)
+                  super.onDetachedFromWindow()
+              }
+              private fun pacePresentation() {
+                  if (!paceFresh || srcH != 720 || kotlin.math.abs(vsyncHz-50f)>0.1f ||
+                      !eglTiming.contains("presentation=true")) { targetNs=0L; return }
+                  val stamp = surfaceTexture?.timestamp ?: return
+                  val delta = stamp-previousSourceNs
+                  previousSourceNs=stamp
+                  if (delta !in 35000000L..45000000L) { targetNs=0L; return }
+                  val now=System.nanoTime()
+                  val anchor=vsyncAnchor
+                  if (anchor<=0L || now-anchor !in 0L..100000000L) return
+                  val period=20000000L
+                  val earliest=anchor+((now-anchor+period+period-1)/period)*period
+                  val next=targetNs+40000000L
+                  if (targetNs==0L || next<now+2000000L || next>earliest+period) {
+                      targetNs=earliest
+                      reanchors++
+                  } else targetNs=next
+                  if (android.opengl.EGLExt.eglPresentationTimeANDROID(
+                      android.opengl.EGL14.eglGetCurrentDisplay(),
+                      android.opengl.EGL14.eglGetCurrentSurface(android.opengl.EGL14.EGL_DRAW),
+                      targetNs-2000000L)) pacedFrames++
+              }
+          """)
+          a=' + eglTiming'
+          assert s.count(a)==1
+          s=s.replace(a,a+' + "\\nPaced frames / reanchors: " + pacedFrames + " / " + reanchors')
+          a='val drawStart = System.nanoTime()'
+          s=s.replace(a,a+'\n        paceFresh = false')
+          a='if (newFrame) fresh++'
+          s=s.replace(a,a+'\n            paceFresh = newFrame')
+          a='val elapsed = System.nanoTime()-drawStart'
+          s=s.replace(a,'pacePresentation()\n                    '+a)
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -619,18 +684,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Presentation-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Cadence-Lock.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Presentation-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Presentation-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Presentation-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Cadence-Lock.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Cadence-Lock.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Cadence-Lock.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Presentation-Test-APK
-          path: dist/Reflite-Presentation-Test.apk
+          name: Reflite-Cadence-Lock-APK
+          path: dist/Reflite-Cadence-Lock.apk
