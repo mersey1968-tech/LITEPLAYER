@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-midpoint-fix]
+    branches: [reflite-rc3]
   workflow_dispatch:
 jobs:
   build:
@@ -812,24 +812,43 @@ jobs:
           s=s.replace(a,a+' + "\\nMidpoint frames/resets: " + gridFrames + "/" + gridResets')
           p.write_text(s)
           PY
+      - name: Remove diagnostic UI and native presentation probe
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          s=s.replace(', "Diagnostics")',')')
+          a=s.index('if (which == 2) {\n',s.index('val items = arrayOf("Rewind:'))
+          b=s.index('val key = if (which == 0)',a)
+          s=s[:a]+s[b:]
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          assert s.count('scheduleMidpoint()\n                    measurePresentation()')==1
+          s=s.replace('scheduleMidpoint()\n                    measurePresentation()','scheduleMidpoint()')
+          p.write_text(s)
+          PY
+          rm -f proj/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libreflite_timing.so
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Midpoint-Fix.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC3.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Midpoint-Fix.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Midpoint-Fix.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Midpoint-Fix.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC3.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC3.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC3.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Midpoint-Fix-APK
-          path: dist/Reflite-Midpoint-Fix.apk
+          name: Reflite-RC3-APK
+          path: dist/Reflite-RC3.apk
