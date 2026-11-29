@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-plezy-history]
+    branches: [reflite-audio-diagnostic]
   workflow_dispatch:
 jobs:
   build:
@@ -1006,24 +1006,52 @@ jobs:
           s=s.replace(a,a+"\n        if (launchedExternally) uri?.let { rememberExternalRecent(it, intent) }")
           p.write_text(s)
           PY
+      - name: Add audio failure snapshot without changing selection
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a="override fun onPlayerError(error: androidx.media3.common.PlaybackException) {"
+          assert s.count(a)==1
+          s=s.replace(a,a+'''
+                      val report = buildString {
+                          append("Error: ").append(error.errorCodeName).append("\\n")
+                          append("Direct HDMI: ").append(runCatching { passthroughSupport() }.getOrDefault("unavailable")).append("\\n")
+                          append("Input: ").append(audioInputFormat).append("\\nDecoder: ").append(audioDecoderName).append("\\n")
+                          player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }?.forEach { group ->
+                              for (i in 0 until group.length) {
+                                  val f = group.getTrackFormat(i)
+                                  append(if (group.isTrackSelected(i)) "* " else "  ")
+                                  append(f.sampleMimeType).append(" ").append(f.channelCount).append("ch ").append(f.sampleRate).append("Hz ")
+                                  append("support=").append(group.getTrackSupport(i)).append(" ").append(f.label.orEmpty()).append("\\n")
+                              }
+                          }
+                          append(error.cause?.message.orEmpty().take(500))
+                      }
+                      AlertDialog.Builder(this@MainActivity).setTitle("Audio failure snapshot")
+                          .setMessage(report).setPositiveButton("OK", null).show()
+          ''')
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Plezy-History.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Audio-Diagnostic.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Plezy-History.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Plezy-History.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Plezy-History.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Audio-Diagnostic.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Audio-Diagnostic.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Audio-Diagnostic.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Plezy-History-APK
-          path: dist/Reflite-Plezy-History.apk
+          name: Reflite-Audio-Diagnostic-APK
+          path: dist/Reflite-Audio-Diagnostic.apk
