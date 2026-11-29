@@ -1053,6 +1053,41 @@ jobs:
           assert s.count(a)==1
           p.write_text(s.replace(a,"repeat(2){target(w,h,true)}"))
           PY
+      - name: Add on-demand resource usage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s")'
+          assert s.count(a)==1
+          s=s.replace(a,a[:-1]+', "Resource usage")')
+          a='val key = if (which == 0) "seekBack" else "seekForward"'
+          assert s.count(a)==1
+          s=s.replace(a,'''if (which == 2) {
+                              val rt = Runtime.getRuntime()
+                              val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                              val sys = android.app.ActivityManager.MemoryInfo()
+                              am.getMemoryInfo(sys)
+                              val mem = android.os.Debug.MemoryInfo()
+                              android.os.Debug.getMemoryInfo(mem)
+                              val mib = 1048576L
+                              val report = "Java heap: " + ((rt.totalMemory()-rt.freeMemory())/mib) + "/" + (rt.maxMemory()/mib) + " MiB" +
+                                  "\\nNative heap allocated: " + (android.os.Debug.getNativeHeapAllocatedSize()/mib) + " MiB" +
+                                  "\\nProcess PSS: " + (mem.totalPss/1024) + " MiB" +
+                                  "\\nSystem available: " + (sys.availMem/mib) + "/" + (sys.totalMem/mib) + " MiB" +
+                                  "\\nSystem low memory: " + sys.lowMemory +
+                                  "\\nFP16 history at 4K: 126.6 MiB estimated (two textures)" +
+                                  "\\n" + (scalerView?.diagnosticReport() ?: "Scaler not active") +
+                                  "\\nDisplay Hz: " + (window.decorView.display?.refreshRate ?: 0f) +
+                                  "\\nBuffered ms: " + (player?.totalBufferedDuration ?: 0L)
+                              AlertDialog.Builder(this).setTitle("Resource usage")
+                                  .setMessage(report).setPositiveButton("Close", null).show()
+                              return@setItems
+                          }
+                          '''+a)
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
