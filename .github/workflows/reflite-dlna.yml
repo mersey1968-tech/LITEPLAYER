@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-buffer-test]
+    branches: [reflite-async-gpu-test]
   workflow_dispatch:
 jobs:
   build:
@@ -484,6 +484,47 @@ jobs:
           ''')
           p.write_text(s)
           PY
+      - name: Nonblocking 720p GPU timing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt")
+          s=p.read_text()
+          a="    private var neuralScale = 1.0f"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+              private var timingFence = 0L
+              private var timingStart = 0L
+              private var last720Timestamp = 0L
+              private var cadenceSamples = 0
+              private var cadenceGaps = 0
+          """)
+          a="            if (sampleGpu) {"
+          assert s.count(a)==1
+          s=s.replace(a,"""            if (srcH == 720 && newFrame) {
+                          val stamp = surfaceTexture?.timestamp ?: 0L
+                          if (last720Timestamp > 0L && stamp-last720Timestamp in 60000000L..500000000L) cadenceGaps++
+                          last720Timestamp = stamp
+                          cadenceSamples++
+                          if (timingFence != 0L) {
+                              val status = GLES30.glClientWaitSync(timingFence, 0, 0L)
+                              if (status != GLES30.GL_TIMEOUT_EXPIRED) {
+                                  GLES30.glDeleteSync(timingFence)
+                                  timingFence = 0L
+                              }
+                          }
+                          if (sampleGpu && timingFence == 0L) {
+                              timingStart = System.nanoTime()
+                              timingFence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                          }
+                          if (cadenceSamples % 250 == 0) Log.i("Reflite GPU", "720p source timestamp gaps=" + cadenceGaps + " samples=" + cadenceSamples)
+                      }
+                      if (sampleGpu && srcH != 720) {""")
+          a="            failed = false"
+          assert s.count(a)==1
+          s=s.replace(a,a+"\n            timingFence = 0L\n            last720Timestamp = 0L")
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -500,18 +541,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Buffer-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Async-GPU-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Buffer-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Buffer-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Buffer-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Async-GPU-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Async-GPU-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Async-GPU-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Buffer-Test-APK
-          path: dist/Reflite-Buffer-Test.apk
+          name: Reflite-Async-GPU-Test-APK
+          path: dist/Reflite-Async-GPU-Test.apk
