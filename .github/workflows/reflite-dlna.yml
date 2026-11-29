@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-buffer-test]
+    branches: [reflite-cadence-test]
   workflow_dispatch:
 jobs:
   build:
@@ -484,6 +484,23 @@ jobs:
           ''')
           p.write_text(s)
           PY
+      - name: Stabilize 720p source cadence using declared frame rate
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a="val fps = if (cinema) fmt?.frameRate?.takeIf { it > 0f && it.isFinite() } ?: videoFps else videoFps"
+          b="""val stable720 = referenceScalerEnabled && fmt?.height == 720
+                  val fps = if (cinema || stable720) fmt?.frameRate?.takeIf { it > 0f && it.isFinite() } ?: videoFps else videoFps"""
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          a="if (referenceScalerEnabled && fmt?.width == 1920 && fmt.height == 1080 && declared != null)"
+          b="if (referenceScalerEnabled && ((fmt?.width == 1920 && fmt.height == 1080) || fmt?.height == 720) && declared != null)"
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          p.write_text(s)
+          PY
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
@@ -500,18 +517,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Buffer-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Cadence-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Buffer-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Buffer-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Buffer-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Cadence-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Cadence-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Cadence-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Buffer-Test-APK
-          path: dist/Reflite-Buffer-Test.apk
+          name: Reflite-Cadence-Test-APK
+          path: dist/Reflite-Cadence-Test.apk
