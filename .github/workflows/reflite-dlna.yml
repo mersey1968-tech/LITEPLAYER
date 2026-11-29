@@ -835,12 +835,14 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
           s=p.read_text()
           a="""float Y=y(rgb);vec3 chroma=rgb-vec3(Y);
             color=vec4(clamp(rgb+.18*chroma+vec3(.23*Y*(1.-Y)*(2.*Y-1.)),0.,1.),1.);"""
-          assert s.count(a)==1
-          s=s.replace(a,"color=vec4(rgb,1.);")
+          a=r'\s+'.join(re.escape(x) for x in a.split())
+          assert len(re.findall(a,s))==1
+          s=re.sub(a,"color=vec4(rgb,1.);",s)
           a="""vec3 rgb=texture(image,uv).rgb;
             float Y=dot(rgb,vec3(.2126,.7152,.0722));"""
           b="""vec3 rgb=texture(image,uv).rgb;
@@ -848,8 +850,9 @@ jobs:
             vec3 chroma=rgb-vec3(Y);
             rgb=clamp(rgb+.18*chroma+vec3(.23*Y*(1.-Y)*(2.*Y-1.)),0.,1.);
             Y=dot(rgb,vec3(.2126,.7152,.0722));"""
-          assert s.count(a)==1
-          p.write_text(s.replace(a,b))
+          a=re.escape(a).replace(r'\'+'\n',r'\s*') if False else r'\s+'.join(re.escape(x) for x in a.split())
+          assert len(re.findall(a,s))==1
+          p.write_text(re.sub(a,lambda _:b,s))
           PY
       - name: Build Reflite APK
         working-directory: proj
