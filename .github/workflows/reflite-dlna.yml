@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-presentation-test]
+    branches: [reflite-actual-present]
   workflow_dispatch:
 jobs:
   build:
@@ -613,24 +613,115 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Native EGL actual presentation diagnostics
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt")
+          s=p.read_text()
+          a="private var lastFreshWall = 0L"
+          assert s.count(a)==1
+          s=s.replace(a,a+"""
+              private val frameIds = java.util.ArrayDeque<Long>()
+              private var lastPresented = 0L
+              @Volatile private var present20 = 0L
+              @Volatile private var present40 = 0L
+              @Volatile private var present60 = 0L
+              @Volatile private var presentOther = 0L
+              @Volatile private var presentUnavailable = 0L
+              @Volatile private var presentStatus = "waiting"
+              private var nativeTiming = false
+              private fun measurePresentation() {
+                  if (srcH != 720 || !eglTiming.contains("timestamps=true")) return
+                  if (presentStatus == "waiting") {
+                      nativeTiming = try {
+                          System.loadLibrary("reflite_timing")
+                          enableTiming()
+                      } catch (e: Throwable) { false }
+                      presentStatus = if (nativeTiming) "enabled" else "unavailable"
+                  }
+                  if (!nativeTiming) return
+                  while (frameIds.size > 4) {
+                      val t = actualTime(frameIds.peekFirst())
+                      if (t == -2L && frameIds.size < 24) break
+                      frameIds.removeFirst()
+                      if (t <= 0L) { presentUnavailable++; lastPresented=0L; continue }
+                      if (lastPresented > 0L) {
+                          val dt = t-lastPresented
+                          when (dt) {
+                              in 15000000L..25000000L -> present20++
+                              in 35000000L..45000000L -> present40++
+                              in 55000000L..65000000L -> present60++
+                              else -> presentOther++
+                          }
+                      }
+                      lastPresented=t
+                  }
+                  val id=nextFrame()
+                  if (id>=0L) frameIds.addLast(id)
+              }
+              private external fun enableTiming(): Boolean
+              private external fun nextFrame(): Long
+              private external fun actualTime(id: Long): Long
+          """)
+          a=' + eglTiming'
+          assert s.count(a)==1
+          s=s.replace(a,a+''' + "\\nActual present: " + presentStatus +
+                      "\\n20/40/60ms: " + present20 + "/" + present40 + "/" + present60 +
+                      "\\nOther / unavailable: " + presentOther + "/" + presentUnavailable''')
+          a='val elapsed = System.nanoTime()-drawStart'
+          assert s.count(a)==1
+          s=s.replace(a,'measurePresentation()\n                    '+a)
+          p.write_text(s)
+          PY
+          mkdir -p proj/app/src/main/jniLibs/arm64-v8a proj/app/src/main/jniLibs/armeabi-v7a
+          cat > /tmp/reflite_timing.c <<'C'
+          #include <jni.h>
+          #include <EGL/egl.h>
+          #include <EGL/eglext.h>
+          #include <stdint.h>
+          typedef EGLBoolean (*next_fn)(EGLDisplay,EGLSurface,uint64_t*);
+          typedef EGLBoolean (*time_fn)(EGLDisplay,EGLSurface,uint64_t,EGLint,const EGLint*,int64_t*);
+          typedef EGLBoolean (*support_fn)(EGLDisplay,EGLSurface,EGLint);
+          JNIEXPORT jboolean JNICALL Java_com_example_liteplayer_ReferenceScalerView_enableTiming(JNIEnv* e,jobject o) {
+            EGLDisplay d=eglGetCurrentDisplay(); EGLSurface s=eglGetCurrentSurface(EGL_DRAW);
+            support_fn supported=(support_fn)eglGetProcAddress("eglGetFrameTimestampSupportedANDROID");
+            if(!supported || !supported(d,s,0x3434)) return JNI_FALSE;
+            return eglSurfaceAttrib(d,s,0x3430,EGL_TRUE)?JNI_TRUE:JNI_FALSE;
+          }
+          JNIEXPORT jlong JNICALL Java_com_example_liteplayer_ReferenceScalerView_nextFrame(JNIEnv* e,jobject o) {
+            next_fn f=(next_fn)eglGetProcAddress("eglGetNextFrameIdANDROID"); uint64_t id=0;
+            return f && f(eglGetCurrentDisplay(),eglGetCurrentSurface(EGL_DRAW),&id)?(jlong)id:-1;
+          }
+          JNIEXPORT jlong JNICALL Java_com_example_liteplayer_ReferenceScalerView_actualTime(JNIEnv* e,jobject o,jlong id) {
+            time_fn f=(time_fn)eglGetProcAddress("eglGetFrameTimestampsANDROID"); EGLint name=0x3434; int64_t t=-1;
+            return f && f(eglGetCurrentDisplay(),eglGetCurrentSurface(EGL_DRAW),(uint64_t)id,1,&name,&t)?t:-1;
+          }
+          C
+      - name: Compile native timing probe
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/arm64-v8a/libreflite_timing.so
+          "$bin/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/armeabi-v7a/libreflite_timing.so
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Presentation-Test.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Actual-Present.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Presentation-Test.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Presentation-Test.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Presentation-Test.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Actual-Present.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Actual-Present.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Actual-Present.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Presentation-Test-APK
-          path: dist/Reflite-Presentation-Test.apk
+          name: Reflite-Actual-Present-APK
+          path: dist/Reflite-Actual-Present.apk
