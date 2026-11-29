@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-actual-present]
+    branches: [reflite-present-histogram]
   workflow_dispatch:
 jobs:
   build:
@@ -624,6 +624,7 @@ jobs:
           s=s.replace(a,a+"""
               private val frameIds = java.util.ArrayDeque<Long>()
               private var lastPresented = 0L
+              private val histogram = java.util.concurrent.atomic.AtomicLongArray(12)
               @Volatile private var present20 = 0L
               @Volatile private var present40 = 0L
               @Volatile private var present60 = 0L
@@ -648,6 +649,8 @@ jobs:
                       if (t <= 0L) { presentUnavailable++; lastPresented=0L; continue }
                       if (lastPresented > 0L) {
                           val dt = t-lastPresented
+                          val bucket = if (dt < 0L) 0 else if (dt == 0L) 1 else ((dt+2500000L)/5000000L).toInt().coerceIn(1,10)+1
+                          histogram.incrementAndGet(bucket)
                           when (dt) {
                               in 15000000L..25000000L -> present20++
                               in 35000000L..45000000L -> present40++
@@ -668,7 +671,7 @@ jobs:
           assert s.count(a)==1
           s=s.replace(a,a+''' + "\\nActual present: " + presentStatus +
                       "\\n20/40/60ms: " + present20 + "/" + present40 + "/" + present60 +
-                      "\\nOther / unavailable: " + presentOther + "/" + presentUnavailable''')
+                      "\\nOther / unavailable: " + presentOther + "/" + presentUnavailable + "\\nHistogram neg/zero/5..45/50+: " + (0..11).joinToString("/") { histogram.get(it).toString() }''')
           a='val elapsed = System.nanoTime()-drawStart'
           assert s.count(a)==1
           s=s.replace(a,'measurePresentation()\n                    '+a)
@@ -686,15 +689,15 @@ jobs:
           JNIEXPORT jboolean JNICALL Java_com_example_liteplayer_ReferenceScalerView_enableTiming(JNIEnv* e,jobject o) {
             EGLDisplay d=eglGetCurrentDisplay(); EGLSurface s=eglGetCurrentSurface(EGL_DRAW);
             support_fn supported=(support_fn)eglGetProcAddress("eglGetFrameTimestampSupportedANDROID");
-            if(!supported || !supported(d,s,0x3434)) return JNI_FALSE;
-            return eglSurfaceAttrib(d,s,0x3430,EGL_TRUE)?JNI_TRUE:JNI_FALSE;
+            if(!supported || !supported(d,s,EGL_DISPLAY_PRESENT_TIME_ANDROID)) return JNI_FALSE;
+            return eglSurfaceAttrib(d,s,EGL_TIMESTAMPS_ANDROID,EGL_TRUE)?JNI_TRUE:JNI_FALSE;
           }
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_ReferenceScalerView_nextFrame(JNIEnv* e,jobject o) {
             next_fn f=(next_fn)eglGetProcAddress("eglGetNextFrameIdANDROID"); uint64_t id=0;
             return f && f(eglGetCurrentDisplay(),eglGetCurrentSurface(EGL_DRAW),&id)?(jlong)id:-1;
           }
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_ReferenceScalerView_actualTime(JNIEnv* e,jobject o,jlong id) {
-            time_fn f=(time_fn)eglGetProcAddress("eglGetFrameTimestampsANDROID"); EGLint name=0x3434; int64_t t=-1;
+            time_fn f=(time_fn)eglGetProcAddress("eglGetFrameTimestampsANDROID"); EGLint name=EGL_DISPLAY_PRESENT_TIME_ANDROID; int64_t t=-1;
             return f && f(eglGetCurrentDisplay(),eglGetCurrentSurface(EGL_DRAW),(uint64_t)id,1,&name,&t)?t:-1;
           }
           C
@@ -710,18 +713,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Actual-Present.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Present-Histogram.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Actual-Present.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Actual-Present.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Actual-Present.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Present-Histogram.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Present-Histogram.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Present-Histogram.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Actual-Present-APK
-          path: dist/Reflite-Actual-Present.apk
+          name: Reflite-Present-Histogram-APK
+          path: dist/Reflite-Present-Histogram.apk
