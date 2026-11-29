@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc3]
+    branches: [reflite-clean-history]
   workflow_dispatch:
 jobs:
   build:
@@ -831,24 +831,44 @@ jobs:
           p.write_text(s)
           PY
           rm -f proj/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libreflite_timing.so
+      - name: Isolate display enhancement from reconstruction history
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
+          s=p.read_text()
+          a="""float Y=y(rgb);vec3 chroma=rgb-vec3(Y);
+            color=vec4(clamp(rgb+.18*chroma+vec3(.23*Y*(1.-Y)*(2.*Y-1.)),0.,1.),1.);"""
+          assert s.count(a)==1
+          s=s.replace(a,"color=vec4(rgb,1.);")
+          a="""vec3 rgb=texture(image,uv).rgb;
+            float Y=dot(rgb,vec3(.2126,.7152,.0722));"""
+          b="""vec3 rgb=texture(image,uv).rgb;
+            float Y=dot(rgb,vec3(.2126,.7152,.0722));
+            vec3 chroma=rgb-vec3(Y);
+            rgb=clamp(rgb+.18*chroma+vec3(.23*Y*(1.-Y)*(2.*Y-1.)),0.,1.);
+            Y=dot(rgb,vec3(.2126,.7152,.0722));"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC3.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Clean-History.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC3.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC3.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC3.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Clean-History.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Clean-History.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Clean-History.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC3-APK
-          path: dist/Reflite-RC3.apk
+          name: Reflite-Clean-History-APK
+          path: dist/Reflite-Clean-History.apk
