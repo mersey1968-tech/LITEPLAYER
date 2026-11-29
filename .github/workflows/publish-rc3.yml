@@ -1,0 +1,19 @@
+name: Publish RC3
+on:
+  push:
+    branches: [reflite-rc3]
+    paths: [.github/workflows/publish-rc3.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46285998340 --name Reflite-RC3-APK --dir dist
+          test -s dist/Reflite-RC3.apk
+          gh release create Reflite-RC3 dist/Reflite-RC3.apk --target b8436e555ee4bd36e41ed77742630bbb8e2851a3 --title "Reflite RC3" --notes "Improved 720p 25fps presentation cadence, compact UI, DLNA and audio passthrough. Diagnostic UI removed." --prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
