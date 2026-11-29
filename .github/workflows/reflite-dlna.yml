@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rgb10-1080-diagnostics]
+    branches: [reflite-rgb10-stall]
   workflow_dispatch:
 jobs:
   build:
@@ -1142,24 +1142,44 @@ jobs:
           s=s.replace(a,a+' + (if (srcH == 1080) "\\n1080p intervals (ms:count): " + (0..101).filter { cinemaIntervals.get(it)>0 }.joinToString(" ") { it.toString()+":"+cinemaIntervals.get(it) } else "")')
           p.write_text(s)
           PY
+      - name: Add playback stall snapshot
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a='val report = "Java heap: "'
+          assert s.count(a)==1
+          s=s.replace(a,'''val active = player
+                              val playback = "State: " + (active?.playbackState ?: -1) +
+                                  " playing=" + (active?.isPlaying ?: false) +
+                                  " ready=" + (active?.playWhenReady ?: false) +
+                                  "\\nPosition/buffered ms: " + (active?.currentPosition ?: -1L) + "/" + (active?.totalBufferedDuration ?: -1L) +
+                                  "\\nError: " + (active?.playerError?.message ?: "none") +
+                                  "\\nDisplay Hz: " + (window.decorView.display?.refreshRate ?: 0f) +
+                                  "\\nThermal status: " + (if (android.os.Build.VERSION.SDK_INT >= 29) (getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus else -1) +
+                                  "\\n"
+                              val report = playback + "Java heap: "''')
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RGB10-1080-Diagnostics.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RGB10-Stall.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RGB10-1080-Diagnostics.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RGB10-1080-Diagnostics.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RGB10-1080-Diagnostics.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RGB10-Stall.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RGB10-Stall.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RGB10-Stall.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RGB10-1080-Diagnostics-APK
-          path: dist/Reflite-RGB10-1080-Diagnostics.apk
+          name: Reflite-RGB10-Stall-APK
+          path: dist/Reflite-RGB10-Stall.apk
