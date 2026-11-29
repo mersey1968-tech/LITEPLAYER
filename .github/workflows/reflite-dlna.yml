@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-clean-history]
+    branches: [reflite-memory-safe]
   workflow_dispatch:
 jobs:
   build:
@@ -854,24 +854,71 @@ jobs:
           assert len(re.findall(a,s))==1
           p.write_text(re.sub(a,lambda _:b,s))
           PY
+      - name: Bound heap pressure and fix crash handler retention
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          a=".setPrioritizeTimeOverSizeThresholds(true)"
+          assert s.count(a)==1
+          s=s.replace(a,".setTargetBufferBytes(64 * 1024 * 1024)\n            .setPrioritizeTimeOverSizeThresholds(false)")
+          for a in ["progressHandler.postDelayed(this, 5000L)","progressHandler.postDelayed(progressSaver, 5000L)"]:
+              assert s.count(a)==1,a
+              s=s.replace(a,a.replace("5000L","60000L"))
+          a="val priorHandler = Thread.getDefaultUncaughtExceptionHandler()"
+          assert s.count(a)==1
+          s=s.replace(a,"val crashPrefs = applicationContext.getSharedPreferences(\"diagnostics\", MODE_PRIVATE)\n        val priorHandler = Thread.getDefaultUncaughtExceptionHandler()")
+          a="Thread.setDefaultUncaughtExceptionHandler { thread, failure ->"
+          assert s.count(a)==1
+          s=s.replace(a,"if (priorHandler !is RefliteCrashHandler) Thread.setDefaultUncaughtExceptionHandler(RefliteCrashHandler(crashPrefs, priorHandler))\n        /*")
+          a="super.onCreate(savedInstanceState)"
+          assert s.count(a)==1
+          s=s.replace(a,"*/\n        "+a)
+          a="private fun saveProgress() {"
+          assert s.count(a)==1
+          a2='getSharedPreferences("playback_progress", MODE_PRIVATE).edit()\n                .putLong(progressKey(u), p.currentPosition).apply()'
+          assert s.count(a2)==1
+          s=s.replace(a2,'''val prefs = getSharedPreferences("playback_progress", MODE_PRIVATE)
+                          val key = progressKey(u)
+                          val pos = p.currentPosition
+                          if (prefs.getLong(key, -1L) != pos) prefs.edit().putLong(key, pos).apply()''')
+          s+='''
+          private class RefliteCrashHandler(
+              private val prefs: android.content.SharedPreferences,
+              private val previous: Thread.UncaughtExceptionHandler?
+          ) : Thread.UncaughtExceptionHandler {
+              override fun uncaughtException(thread: Thread, failure: Throwable) {
+                  try {
+                      val summary = failure.javaClass.name + ": " + failure.message.orEmpty()
+                      val frames = failure.stackTrace.take(7).joinToString("\\n")
+                      prefs.edit().putString("lastCrash", (summary + "\\n" + frames).take(1800)).commit()
+                  } catch (_: Throwable) {}
+                  if (previous != null) previous.uncaughtException(thread, failure)
+                  else android.os.Process.killProcess(android.os.Process.myPid())
+              }
+          }
+          '''
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Clean-History.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Memory-Safe.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Clean-History.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Clean-History.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Clean-History.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Memory-Safe.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Memory-Safe.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Memory-Safe.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Clean-History-APK
-          path: dist/Reflite-Clean-History.apk
+          name: Reflite-Memory-Safe-APK
+          path: dist/Reflite-Memory-Safe.apk
