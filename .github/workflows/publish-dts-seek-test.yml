@@ -1,0 +1,19 @@
+name: Publish DTS seek test
+on:
+  push:
+    branches: [reflite-dts-seek-test]
+    paths: [.github/workflows/publish-dts-seek-test.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download 46450859518 --name Reflite-DTS-Seek-Test-APK --dir dist
+          test -s dist/Reflite-DTS-Seek-Test.apk
+          gh release create Reflite-DTS-Seek-Test dist/Reflite-DTS-Seek-Test.apk --target c9c7f5aebc8330ef0ea3398ee26f4281e8019e4d --title "Reflite DTS Seek Test" --notes "Experimental DTS-HD AudioTrack recreation test. RC4-Natural video unchanged." --prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
