@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-smooth]
+    branches: [reflite-rc4-natural]
   workflow_dispatch:
 jobs:
   build:
@@ -1107,24 +1107,35 @@ jobs:
           s=s.replace(a,a+' + (if (srcH == 1080) "\\n1080p intervals (ms:count): " + (0..101).filter { cinemaIntervals.get(it)>0 }.joinToString(" ") { it.toString()+":"+cinemaIntervals.get(it) } else "")')
           p.write_text(s)
           PY
+      - name: Refine 720p tonal presentation only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
+          s=p.read_text()
+          for a,b in [("rgb+.18*chroma+vec3(.23*Y","rgb+.15*chroma+vec3(.18*Y"),("1.-.12*(1.-smoothstep(0.,.28,Y))","1.-.15*(1.-smoothstep(0.,.28,Y))")]:
+              assert s.count(a)==1, a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Natural.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC4-Natural.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Natural.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Natural.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-APK
-          path: dist/Reflite-RC4.apk
+          name: Reflite-RC4-Natural-APK
+          path: dist/Reflite-RC4-Natural.apk
