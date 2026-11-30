@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-natural]
+    branches: [reflite-dts-seek-test]
   workflow_dispatch:
 jobs:
   build:
@@ -1118,24 +1118,35 @@ jobs:
               s=s.replace(a,b)
           p.write_text(s)
           PY
+      - name: Disable DTS-HD AudioTrack reuse
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('proj/app/src/main/java/com/example/liteplayer/audio/IecAudioOutputProvider.kt')
+          s=p.read_text()
+          a='onRelease = { track -> parkTrack(track, trueHd) },'
+          b='onRelease = { track -> if (trueHd) parkTrack(track, trueHd) else track.release() },'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Natural.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-DTS-Seek-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Natural.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Natural.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Natural.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-DTS-Seek-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-DTS-Seek-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-DTS-Seek-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-Natural-APK
-          path: dist/Reflite-RC4-Natural.apk
+          name: Reflite-DTS-Seek-Test-APK
+          path: dist/Reflite-DTS-Seek-Test.apk
