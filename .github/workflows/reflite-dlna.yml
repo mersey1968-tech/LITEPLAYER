@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-natural]
+    branches: [reflite-mat-test]
   workflow_dispatch:
 jobs:
   build:
@@ -1118,24 +1118,35 @@ jobs:
               s=s.replace(a,b)
           p.write_text(s)
           PY
+      - name: Enable existing TrueHD software MAT packing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('proj/app/src/main/java/com/example/liteplayer/audio/IecAudioOutputProvider.kt')
+          s=p.read_text()
+          for a,b in [('setOf(MimeTypes.AUDIO_DTS_HD)', 'setOf(MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_TRUEHD)'), ('setOf(C.ENCODING_DTS_HD)', 'setOf(C.ENCODING_DTS_HD, C.ENCODING_DOLBY_TRUEHD)')]:
+              assert s.count(a)==1, a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Natural.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-MAT-Test.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Natural.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Natural.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Natural.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-MAT-Test.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-MAT-Test.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-MAT-Test.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-Natural-APK
-          path: dist/Reflite-RC4-Natural.apk
+          name: Reflite-MAT-Test-APK
+          path: dist/Reflite-MAT-Test.apk
