@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rgb10-stall]
+    branches: [reflite-rc4-smooth]
   workflow_dispatch:
 jobs:
   build:
@@ -1053,41 +1053,6 @@ jobs:
           assert s.count(a)==1
           p.write_text(s.replace(a,"repeat(2){target(w,h,true)}"))
           PY
-      - name: Add on-demand resource usage
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
-          s=p.read_text()
-          a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s")'
-          assert s.count(a)==1
-          s=s.replace(a,a[:-1]+', "Resource usage")')
-          a='val key = if (which == 0) "seekBack" else "seekForward"'
-          assert s.count(a)==1
-          s=s.replace(a,'''if (which == 2) {
-                              val rt = Runtime.getRuntime()
-                              val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-                              val sys = android.app.ActivityManager.MemoryInfo()
-                              am.getMemoryInfo(sys)
-                              val mem = android.os.Debug.MemoryInfo()
-                              android.os.Debug.getMemoryInfo(mem)
-                              val mib = 1048576L
-                              val report = "Java heap: " + ((rt.totalMemory()-rt.freeMemory())/mib) + "/" + (rt.maxMemory()/mib) + " MiB" +
-                                  "\\nNative heap allocated: " + (android.os.Debug.getNativeHeapAllocatedSize()/mib) + " MiB" +
-                                  "\\nProcess PSS: " + (mem.totalPss/1024) + " MiB" +
-                                  "\\nSystem available: " + (sys.availMem/mib) + "/" + (sys.totalMem/mib) + " MiB" +
-                                  "\\nSystem low memory: " + sys.lowMemory +
-                                  "\\nRGB10 history at 4K: 63.3 MiB estimated (two textures)" +
-                                  "\\n" + (scalerView?.diagnosticReport() ?: "Scaler not active") +
-                                  "\\nDisplay Hz: " + (window.decorView.display?.refreshRate ?: 0f) +
-                                  "\\nBuffered ms: " + (player?.totalBufferedDuration ?: 0L)
-                              AlertDialog.Builder(this).setTitle("Resource usage")
-                                  .setMessage(report).setPositiveButton("Close", null).show()
-                              return@setItems
-                          }
-                          '''+a)
-          p.write_text(s)
-          PY
       - name: Pack temporal history into RGB10_A2
         run: |
           python3 - <<'PY'
@@ -1142,44 +1107,24 @@ jobs:
           s=s.replace(a,a+' + (if (srcH == 1080) "\\n1080p intervals (ms:count): " + (0..101).filter { cinemaIntervals.get(it)>0 }.joinToString(" ") { it.toString()+":"+cinemaIntervals.get(it) } else "")')
           p.write_text(s)
           PY
-      - name: Add playback stall snapshot
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
-          s=p.read_text()
-          a='val report = "Java heap: "'
-          assert s.count(a)==1
-          s=s.replace(a,'''val active = player
-                              val playback = "State: " + (active?.playbackState ?: -1) +
-                                  " playing=" + (active?.isPlaying ?: false) +
-                                  " ready=" + (active?.playWhenReady ?: false) +
-                                  "\\nPosition/buffered ms: " + (active?.currentPosition ?: -1L) + "/" + (active?.totalBufferedDuration ?: -1L) +
-                                  "\\nError: " + (active?.playerError?.message ?: "none") +
-                                  "\\nDisplay Hz: " + (window.decorView.display?.refreshRate ?: 0f) +
-                                  "\\nThermal status: " + (if (android.os.Build.VERSION.SDK_INT >= 29) (getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus else -1) +
-                                  "\\n"
-                              val report = playback + "Java heap: "''')
-          p.write_text(s)
-          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RGB10-Stall.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RGB10-Stall.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RGB10-Stall.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RGB10-Stall.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC4.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RGB10-Stall-APK
-          path: dist/Reflite-RGB10-Stall.apk
+          name: Reflite-RC4-APK
+          path: dist/Reflite-RC4.apk
