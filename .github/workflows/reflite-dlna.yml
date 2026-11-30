@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-natural]
+    branches: [reflite-rc4-optimized]
   workflow_dispatch:
 jobs:
   build:
@@ -1118,24 +1118,59 @@ jobs:
               s=s.replace(a,b)
           p.write_text(s)
           PY
+      - name: Remove redundant 720p GPU and driver work
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
+          s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b)
+          once("vec2 test=vec2(float(i),float(j))*2.;","if(i==0 && j==0) continue;\n                vec2 test=vec2(float(i),float(j))*2.;")
+          a='    private fun bind(p:Int,name:String,unit:Int,tex:Int,external:Boolean=false){'
+          b='''    private val matrixLocation=G.glGetUniformLocation(capture,"matrix")
+              private val readyLocation=G.glGetUniformLocation(reconstruct,"ready")
+              init {
+                  G.glUseProgram(capture)
+                  G.glUniform1i(G.glGetUniformLocation(capture,"video"),0)
+                  G.glUseProgram(motion)
+                  G.glUniform1i(G.glGetUniformLocation(motion,"cur"),0)
+                  G.glUniform1i(G.glGetUniformLocation(motion,"old"),1)
+                  G.glUseProgram(reconstruct)
+                  G.glUniform1i(G.glGetUniformLocation(reconstruct,"cur"),0)
+                  G.glUniform1i(G.glGetUniformLocation(reconstruct,"old"),1)
+                  G.glUniform1i(G.glGetUniformLocation(reconstruct,"flow"),2)
+                  G.glUniform1i(G.glGetUniformLocation(reconstruct,"history"),3)
+                  G.glUseProgram(present)
+                  G.glUniform1i(G.glGetUniformLocation(present,"image"),0)
+              }
+              private fun bind(unit:Int,tex:Int,external:Boolean=false){'''
+          once(a,b)
+          once("        G.glUniform1i(G.glGetUniformLocation(p,name),unit)\n","")
+          for a,b in [('bind(capture,"video",','bind('),('bind(motion,"cur",','bind('),('bind(motion,"old",','bind('),('bind(reconstruct,"cur",','bind('),('bind(reconstruct,"old",','bind('),('bind(reconstruct,"flow",','bind('),('bind(reconstruct,"history",','bind('),('bind(present,"image",','bind('),('G.glUniformMatrix4fv(G.glGetUniformLocation(capture,"matrix"),','G.glUniformMatrix4fv(matrixLocation,'),('G.glUniform1f(G.glGetUniformLocation(reconstruct,"ready"),','G.glUniform1f(readyLocation,')]:
+              once(a,b)
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Natural.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Optimized.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Natural.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Natural.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Natural.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC4-Optimized.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Optimized.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Optimized.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-Natural-APK
-          path: dist/Reflite-RC4-Natural.apk
+          name: Reflite-RC4-Optimized-APK
+          path: dist/Reflite-RC4-Optimized.apk
