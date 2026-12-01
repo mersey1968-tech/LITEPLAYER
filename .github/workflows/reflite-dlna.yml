@@ -1153,6 +1153,58 @@ jobs:
               once(a,b)
           p.write_text(s)
           PY
+      - name: Prepare Play candidate packaging (no playback changes)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          s,n=re.subn(r'targetSdk\s*=\s*\d+', 'targetSdk = 35', s,count=1)
+          assert n==1
+          s,n=re.subn(r'versionCode\s*=\s*\d+', 'versionCode = 10004', s,count=1)
+          assert n==1
+          p.write_text(s)
+          m=Path("proj/app/src/main/AndroidManifest.xml")
+          s=m.read_text()
+          if 'android.software.leanback' not in s:
+              s=s.replace('<application','<uses-feature android:name="android.software.leanback" android:required="true" />\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n    <application',1)
+          if 'android.intent.category.LEANBACK_LAUNCHER' not in s:
+              a='<category android:name="android.intent.category.LAUNCHER" />'
+              assert a in s
+              s=s.replace(a,a+'\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />',1)
+          m.write_text(s)
+          PY
+      - name: Build unsigned Play review bundle
+        working-directory: proj
+        run: gradle bundleRelease --no-daemon
+      - name: Verify native ELF LOAD alignment in bundle
+        run: |
+          python3 - <<'PY'
+          import zipfile,struct,pathlib
+          a=pathlib.Path("proj/app/build/outputs/bundle/release/app-release.aab")
+          with zipfile.ZipFile(a) as z:
+              libs=[n for n in z.namelist() if n.endswith(".so") and "/lib/" in n]
+              assert libs,"No native libraries found"
+              assert any("/arm64-v8a/" in n for n in libs)
+              assert any("/armeabi-v7a/" in n for n in libs)
+              for n in libs:
+                  if "/arm64-v8a/" not in n: continue
+                  b=z.read(n)
+                  assert b[:4]==b"\x7fELF" and b[4]==2 and b[5]==1,n
+                  off=struct.unpack_from("<Q",b,32)[0]
+                  size,count=struct.unpack_from("<HH",b,54)
+                  for i in range(count):
+                      q=off+i*size
+                      if struct.unpack_from("<I",b,q)[0]==1:
+                          align=struct.unpack_from("<Q",b,q+48)[0]
+                          assert align>=16384,(n,align)
+                  print(n,"PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reflite-Play-Unsigned-Review-Bundle
+          path: proj/app/build/outputs/bundle/release/app-release.aab
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
