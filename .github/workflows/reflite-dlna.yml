@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-final]
+    branches: [reflite-play-compliance]
   workflow_dispatch:
 jobs:
   build:
@@ -705,8 +705,8 @@ jobs:
         run: |
           sdkmanager "ndk;27.2.12479018"
           bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/arm64-v8a/libreflite_timing.so
-          "$bin/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/armeabi-v7a/libreflite_timing.so
+          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/arm64-v8a/libreflite_timing.so
+          "$bin/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 /tmp/reflite_timing.c -lEGL -o proj/app/src/main/jniLibs/armeabi-v7a/libreflite_timing.so
       - name: Stable midpoint presentation scheduler
         run: |
           python3 - <<'PY'
@@ -1165,7 +1165,7 @@ jobs:
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Final.apk
+          "$BT" -c -P 16 -v 4 dist/Reflite-RC4-Final.apk
           "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Final.apk
           if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Final.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
