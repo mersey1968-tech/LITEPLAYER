@@ -1175,6 +1175,18 @@ jobs:
               s=s.replace(a,a+'\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />',1)
           m.write_text(s)
           PY
+      - name: Capture generated source and resolved dependency evidence
+        run: |
+          mkdir -p compliance-evidence
+          (cd proj && gradle :app:dependencies --configuration releaseRuntimeClasspath --no-daemon) > compliance-evidence/release-runtime-dependencies.txt
+          git rev-parse HEAD > compliance-evidence/source-commit.txt
+          git archive --format=zip HEAD > compliance-evidence/repository-source.zip
+          tar --exclude=.gradle --exclude=build --exclude=local.properties --exclude='*.jks' --exclude='*.keystore' -czf compliance-evidence/generated-project.tar.gz -C proj .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reflite-Corresponding-Source-Review
+          path: compliance-evidence/
+          retention-days: 90
       - name: Build unsigned Play review bundle
         working-directory: proj
         run: gradle bundleRelease --no-daemon
