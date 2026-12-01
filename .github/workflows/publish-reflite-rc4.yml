@@ -1,0 +1,22 @@
+name: Publish Reflite RC4
+on:
+  push:
+    branches: [publish-reflite-rc4]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download verified build
+        run: |
+          gh run download 46473251641 -n Reflite-RC4-Final-APK -D dist
+          mv dist/Reflite-RC4-Final.apk dist/Reflite-RC4.apk
+          test -s dist/Reflite-RC4.apk
+      - name: Publish release candidate
+        run: |
+          gh release create Reflite-RC4 dist/Reflite-RC4.apk --target b25f12f4ce93cc08379ede1edc9cc31caf241691 --title "Reflite RC4" --prerelease --notes "RC4 release candidate. Playback pacing and GPU efficiency improvements. Experimental regression fixes are not included. Feedback on Shield playback, lossless audio and network browsing is welcome."
