@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-final]
+    branches: [reflite-rc4-isotropic-9point]
   workflow_dispatch:
 jobs:
   build:
@@ -1153,24 +1153,36 @@ jobs:
               once(a,b)
           p.write_text(s)
           PY
+      - name: Apply nine-point isotropic spatial detail kernel (720p only)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
+          s=p.read_text()
+          a="float detail=lum-.25*(l+r+b+t);"
+          b="float axial=l+r+b+t;\n            float diagonal=y(texture(cur,uv+vec2(-pt.x,-pt.y)).rgb)\n                          +y(texture(cur,uv+vec2( pt.x,-pt.y)).rgb)\n                          +y(texture(cur,uv+vec2(-pt.x, pt.y)).rgb)\n                          +y(texture(cur,uv+vec2( pt.x, pt.y)).rgb);\n            float detail=(20.*lum-4.*axial-diagonal)*(1./24.);"
+          assert s.count(a)==1, "Unexpected spatial detail kernel"
+          assert s.count("float base=clamp(lum+1.105*detail,lo-.036,hi+.036);")==1
+          p.write_text(s.replace(a,b,1))
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Final.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Isotropic9.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Final.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Final.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Final.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC4-Isotropic9.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Isotropic9.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Isotropic9.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-Final-APK
-          path: dist/Reflite-RC4-Final.apk
+          name: Reflite-RC4-Isotropic9-APK
+          path: dist/Reflite-RC4-Isotropic9.apk
