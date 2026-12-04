@@ -1327,32 +1327,64 @@ jobs:
               return s.replace(a,b,1)
           p=root/"MainActivity.kt"
           s=p.read_text()
-          s=once(s,"ReferenceScalerView(this, false)","ReferenceScalerView(this, fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28)")
+          s=once(s,"ReferenceScalerView(this)","ReferenceScalerView(this, fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28)")
           p.write_text(s)
           p=root/"ReferenceScalerView.kt"
           s=p.read_text()
-          a=s.index("                    val extensions = egl.eglQueryString(display,EGL10.EGL_EXTENSIONS)")
-          b=s.index("                override fun destroySurface",a)
-          s=s[:a]+'''                    val surface = egl.eglCreateWindowSurface(display,config,nativeWindow,null)
+          s=once(s,"class ReferenceScalerView(context: Context)","class ReferenceScalerView(context: Context, private val hdrRequested: Boolean = false)")
+          s=once(s,"    private var texVideo = 0","""    private external fun setNativePq(surface: android.view.Surface): Int
+              @Volatile private var hdrSurfaceActive = false
+              private var hdrConfigTenBit = false
+              private var texVideo = 0""")
+          s=once(s,"import javax.microedition.khronos.egl.EGLConfig","""import javax.microedition.khronos.egl.EGL10
+          import javax.microedition.khronos.egl.EGLDisplay
+          import javax.microedition.khronos.egl.EGLSurface
+          import javax.microedition.khronos.egl.EGLConfig""")
+          s=once(s,"        setRenderer(this)",'''        if (hdrRequested) {
+                      setEGLConfigChooser(object : GLSurfaceView.EGLConfigChooser {
+                          override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+                              val attrs = intArrayOf(0x3040, 0x40, 0x3033, 4, EGL10.EGL_NONE)
+                              val count = IntArray(1)
+                              check(egl.eglChooseConfig(display, attrs, null, 0, count) && count[0] > 0)
+                              val configs = arrayOfNulls<EGLConfig>(count[0])
+                              check(egl.eglChooseConfig(display, attrs, configs, configs.size, count))
+                              fun channel(cfg: EGLConfig, key: Int): Int {
+                                  val value = IntArray(1)
+                                  return if (egl.eglGetConfigAttrib(display,cfg,key,value)) value[0] else 0
+                              }
+                              val all = configs.filterNotNull()
+                              val ten = all.firstOrNull { channel(it,EGL10.EGL_RED_SIZE)==10 &&
+                                  channel(it,EGL10.EGL_GREEN_SIZE)==10 && channel(it,EGL10.EGL_BLUE_SIZE)==10 &&
+                                  channel(it,EGL10.EGL_ALPHA_SIZE)==2 }
+                              val eight = all.firstOrNull { channel(it,EGL10.EGL_RED_SIZE)==8 &&
+                                  channel(it,EGL10.EGL_GREEN_SIZE)==8 && channel(it,EGL10.EGL_BLUE_SIZE)==8 &&
+                                  channel(it,EGL10.EGL_ALPHA_SIZE)==0 }
+                              hdrConfigTenBit = ten != null
+                              return ten ?: eight ?: all.first()
+                          }
+                      })
+                      setEGLWindowSurfaceFactory(object : GLSurfaceView.EGLWindowSurfaceFactory {
+                          override fun createWindowSurface(egl: EGL10, display: EGLDisplay, config: EGLConfig, nativeWindow: Any): EGLSurface {
+                              hdrSurfaceActive = false
+                              val surface = egl.eglCreateWindowSurface(display,config,nativeWindow,null)
                               if (surface != null && surface != EGL10.EGL_NO_SURFACE) {
-                                  // Do not depend on EGL PQ colorspace support. Tag the
-                                  // actual BufferQueue after normal window creation.
                                   val result = try {
                                       System.loadLibrary("reflite_native_pq")
                                       setNativePq(holder.surface)
                                   } catch (e: Throwable) { -999 }
                                   hdrSurfaceActive = result == 0
-                                  hdrDiagnostic = "Native PQ tag result=" + result + "; RGB10=" + hdrConfigTenBit
-                                  if (hdrSurfaceActive) {
-                                      val msg = if (hdrConfigTenBit) "HDR probe: RGB10 / BT.2020 PQ tagged"
-                                          else "HDR probe: RGB8 / BT.2020 PQ (signal test only)"
-                                      post { android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_LONG).show() }
-                                  }
+                                  val msg = "Native PQ tag: " + result + "; RGB10: " + hdrConfigTenBit
+                                  post { android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_LONG).show() }
                               }
                               return surface
                           }
-          '''+s[b:]
-          s=once(s,"    private var texVideo = 0","    private external fun setNativePq(surface: android.view.Surface): Int\n    private var texVideo = 0")
+                          override fun destroySurface(egl: EGL10, display: EGLDisplay, surface: EGLSurface) {
+                              hdrSurfaceActive = false
+                              egl.eglDestroySurface(display,surface)
+                          }
+                      })
+                  }
+                  setRenderer(this)''')
           s=once(s,"Temporal720().also","Temporal720(hdrRequested && hdrSurfaceActive).also")
           # Keep the existing non-temporal HDR conversion consistent with the tagged surface.
           s,n=re.subn(r'(diagnosticEnabled,\s*)false(,\s*originalFrameHeight\s*=)',r'\g<1>(hdrRequested && hdrSurfaceActive)\2',s)
