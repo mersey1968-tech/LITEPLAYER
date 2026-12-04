@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-isotropic9-afr]
+    branches: [reflite-isotropic9-afr-tonal]
   workflow_dispatch:
 jobs:
   build:
@@ -1113,7 +1113,7 @@ jobs:
           from pathlib import Path
           p=Path("proj/app/src/main/java/com/example/liteplayer/Temporal720.kt")
           s=p.read_text()
-          for a,b in [("rgb+.18*chroma+vec3(.23*Y","rgb+.12*chroma+vec3(.18*Y"),("1.-.12*(1.-smoothstep(0.,.28,Y))","1.-.15*(1.-smoothstep(0.,.28,Y))")]:
+          for a,b in [("rgb+.18*chroma+vec3(.23*Y","rgb+.10*chroma+vec3(.15*Y"),("1.-.12*(1.-smoothstep(0.,.28,Y))","1.-.18*(1.-smoothstep(0.,.28,Y))")]:
               assert s.count(a)==1, a
               s=s.replace(a,b)
           p.write_text(s)
@@ -1322,18 +1322,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-AFR.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-AFR-Tonal.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Isotropic9-AFR.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-AFR.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-AFR.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Isotropic9-AFR-Tonal.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-AFR-Tonal.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-AFR-Tonal.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Isotropic9-AFR-APK
-          path: dist/Reflite-Isotropic9-AFR.apk
+          name: Reflite-Isotropic9-AFR-Tonal-APK
+          path: dist/Reflite-Isotropic9-AFR-Tonal.apk
