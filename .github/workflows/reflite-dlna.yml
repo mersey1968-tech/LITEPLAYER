@@ -1,7 +1,7 @@
-name: Reflite DLNA Test
+name: Reflite Native PQ Probe
 on:
   push:
-    branches: [reflite-isotropic9-afr]
+    branches: [reflite-isotropic9-native-pq-probe]
   workflow_dispatch:
 jobs:
   build:
@@ -1316,24 +1316,115 @@ jobs:
           once(a,'return "AFR: " + afrReport + "\\nSource: " + srcW')
           p.write_text(s)
           PY
+      - name: Stage independent native-window PQ 720p probe
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          s=once(s,"ReferenceScalerView(this, false)","ReferenceScalerView(this, fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28)")
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          a=s.index("                    val extensions = egl.eglQueryString(display,EGL10.EGL_EXTENSIONS)")
+          b=s.index("                override fun destroySurface",a)
+          s=s[:a]+'''                    val surface = egl.eglCreateWindowSurface(display,config,nativeWindow,null)
+                              if (surface != null && surface != EGL10.EGL_NO_SURFACE) {
+                                  // Do not depend on EGL PQ colorspace support. Tag the
+                                  // actual BufferQueue after normal window creation.
+                                  val result = try {
+                                      System.loadLibrary("reflite_native_pq")
+                                      setNativePq(holder.surface)
+                                  } catch (e: Throwable) { -999 }
+                                  hdrSurfaceActive = result == 0
+                                  hdrDiagnostic = "Native PQ tag result=" + result + "; RGB10=" + hdrConfigTenBit
+                                  if (hdrSurfaceActive) {
+                                      val msg = if (hdrConfigTenBit) "HDR probe: RGB10 / BT.2020 PQ tagged"
+                                          else "HDR probe: RGB8 / BT.2020 PQ (signal test only)"
+                                      post { android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_LONG).show() }
+                                  }
+                              }
+                              return surface
+                          }
+          '''+s[b:]
+          s=once(s,"    private var texVideo = 0","    private external fun setNativePq(surface: android.view.Surface): Int\n    private var texVideo = 0")
+          s=once(s,"Temporal720().also","Temporal720(hdrRequested && hdrSurfaceActive).also")
+          # Keep the existing non-temporal HDR conversion consistent with the tagged surface.
+          s,n=re.subn(r'(diagnosticEnabled,\s*)false(,\s*originalFrameHeight\s*=)',r'\g<1>(hdrRequested && hdrSurfaceActive)\2',s)
+          assert n>=1,"Missing FSRCNNX fallback color flag"
+          p.write_text(s)
+          p=root/"Temporal720.kt"
+          s=p.read_text()
+          s=once(s,"internal class Temporal720 {","internal class Temporal720(private val hdrOutput: Boolean = false) {")
+          a="        uniform sampler2D image;\n        void main(){"
+          b="""        uniform sampler2D image;
+                  // SDR display-referred gamma to linear BT.709, luminance-preserving
+                  // highlight expansion, BT.2020 matrix, ST 2084 encoding.
+                  vec3 toPQ(vec3 rgb) {
+                      vec3 linear709=pow(clamp(rgb,0.,1.),vec3(2.4));
+                      float y=dot(linear709,vec3(.2126,.7152,.0722));
+                      float knee=smoothstep(.45,1.,y);
+                      float gain=203.+397.*knee*knee;
+                      mat3 m=mat3(.627404,.069097,.016391,
+                                  .329283,.919540,.088013,
+                                  .043313,.011362,.895595);
+                      vec3 n=max(m*linear709,vec3(0.))*gain/10000.;
+                      vec3 t=pow(n,vec3(.1593017578125));
+                      return pow((.8359375+18.8515625*t)/(1.+18.6875*t),vec3(78.84375));
+                  }
+                  void main(){"""
+          s=once(s,a,b)
+          s=once(s,"color=vec4(rgb*scale,1.);",'color=vec4(${if (hdrOutput) "toPQ(rgb*scale)" else "rgb*scale"},1.);')
+          p.write_text(s)
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          s=once(s,'applicationId = "com.example.reflite.gputest"','applicationId = "com.example.reflite.hdrprobe"')
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          s=once(s,'android:label="Reflite"','android:label="Reflite HDR Test"')
+          p.write_text(s)
+          print("720p native-window PQ probe staged; original cadence, audio and 1080p untouched")
+          PY
+          cat > /tmp/reflite_native_pq.c <<'C'
+          #include <jni.h>
+          #include <android/native_window.h>
+          #include <android/native_window_jni.h>
+          JNIEXPORT jint JNICALL Java_com_example_liteplayer_ReferenceScalerView_setNativePq(JNIEnv* env,jobject self,jobject surface) {
+              ANativeWindow* w=ANativeWindow_fromSurface(env,surface);
+              if(!w) return -1;
+              const int pq=0x09c60000; /* BT.2020, ST2084, full range */
+              int ret=ANativeWindow_setBuffersDataSpace(w,pq);
+              ANativeWindow_release(w);
+              return ret;
+          }
+          C
+          bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android28-clang" -shared -fPIC -O2 /tmp/reflite_native_pq.c -landroid -o proj/app/src/main/jniLibs/arm64-v8a/libreflite_native_pq.so
+          "$bin/armv7a-linux-androideabi28-clang" -shared -fPIC -O2 /tmp/reflite_native_pq.c -landroid -o proj/app/src/main/jniLibs/armeabi-v7a/libreflite_native_pq.so
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-AFR.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-NativePQ-Probe.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Isotropic9-AFR.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-AFR.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-AFR.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Isotropic9-NativePQ-Probe.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-NativePQ-Probe.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-NativePQ-Probe.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Isotropic9-AFR-APK
-          path: dist/Reflite-Isotropic9-AFR.apk
+          name: Reflite-Isotropic9-NativePQ-Probe-APK
+          path: dist/Reflite-Isotropic9-NativePQ-Probe.apk
