@@ -1,7 +1,7 @@
 name: Reflite DLNA Test
 on:
   push:
-    branches: [reflite-rc4-isotropic-9point]
+    branches: [reflite-isotropic9-afr]
   workflow_dispatch:
 jobs:
   build:
@@ -1165,24 +1165,175 @@ jobs:
           assert s.count("float base=clamp(lum+1.105*detail,lo-.036,hi+.036);")==1
           p.write_text(s.replace(a,b,1))
           PY
+      - name: Confirm display changes and preserve AFR across playback transitions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b,1)
+          a="    private var lastRequestedFrameRate = 0f"
+          once(a,a+'''
+              private val afrDisplayManager by lazy {
+                  getSystemService(android.content.Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+              }
+              private var afrListenerRegistered = false
+              private var afrActualModeId = -1
+              private var afrActualHz = 0f
+              private var afrRequestModeAtStart = -1
+              private var afrRequestFps = 0f
+              private var afrRequestedModeId = 0
+              private var afrRequestedHz = 0f
+              private var afrChangedSinceRequest = false
+              private val afrListener = object : android.hardware.display.DisplayManager.DisplayListener {
+                  override fun onDisplayAdded(displayId: Int) {}
+                  override fun onDisplayRemoved(displayId: Int) {}
+                  override fun onDisplayChanged(displayId: Int) {
+                      val d = window.decorView.display ?: return
+                      if (d.displayId != displayId) return
+                      val mode = d.mode
+                      val changed = mode.modeId != afrActualModeId || kotlin.math.abs(mode.refreshRate-afrActualHz)>0.1f
+                      if (!changed) return
+                      afrActualModeId = mode.modeId
+                      afrActualHz = mode.refreshRate
+                      if (afrRequestFps > 0f && mode.modeId != afrRequestModeAtStart) afrChangedSinceRequest = true
+                      scalerView?.resetDisplayTiming()
+                      publishAfrReport("display changed")
+                  }
+              }
+              private fun publishAfrReport(event: String) {
+                  val status = when {
+                      afrRequestFps <= 0f -> "idle"
+                      afrRequestedModeId == 0 -> "system selection"
+                      afrActualModeId == afrRequestedModeId -> "confirmed"
+                      else -> "not confirmed"
+                  }
+                  val report = "fps=" + afrRequestFps + " requestedMode=" + afrRequestedModeId +
+                      " requestedHz=" + afrRequestedHz + " actualMode=" + afrActualModeId +
+                      " actualHz=" + afrActualHz + " changed=" + afrChangedSinceRequest + " " + status
+                  scalerView?.updateAfrReport(report)
+                  android.util.Log.i("Reflite AFR", event + ": " + report)
+              }
+              private fun recordAfrRequest(fps: Float) {
+                  val d = window.decorView.display ?: return
+                  val mode = d.mode
+                  val preferred = window.attributes.preferredDisplayModeId
+                  val same = kotlin.math.abs(afrRequestFps-fps)<0.001f && afrRequestedModeId==preferred
+                  if (!same) {
+                      afrRequestModeAtStart = mode.modeId
+                      afrChangedSinceRequest = false
+                  }
+                  afrActualModeId = mode.modeId
+                  afrActualHz = mode.refreshRate
+                  afrRequestFps = fps
+                  afrRequestedModeId = preferred
+                  afrRequestedHz = d.supportedModes.firstOrNull { it.modeId == preferred }?.refreshRate ?: 0f
+                  publishAfrReport("request")
+              }
+              private fun clearAfrPreference() {
+                  if (window.attributes.preferredDisplayModeId != 0)
+                      window.attributes = window.attributes.apply { preferredDisplayModeId = 0 }
+                  afrRequestFps = 0f
+                  afrRequestedModeId = 0
+                  afrRequestedHz = 0f
+                  afrChangedSinceRequest = false
+                  afrRequestModeAtStart = -1
+              }
+              private fun releaseIncompatibleAfrPreference(fps: Float) {
+                  val id = window.attributes.preferredDisplayModeId
+                  if (id == 0) return
+                  val mode = window.decorView.display?.supportedModes?.firstOrNull { it.modeId == id }
+                  val hz = mode?.refreshRate ?: 0f
+                  val multiple = kotlin.math.round(hz/fps).coerceAtLeast(1f)
+                  if (mode == null || kotlin.math.abs(hz-fps*multiple)>0.15f)
+                      window.attributes = window.attributes.apply { preferredDisplayModeId = 0 }
+              }
+          ''')
+          once("        super.onStart()\n",'''        super.onStart()
+                  val d = window.decorView.display
+                  afrActualModeId = d?.mode?.modeId ?: -1
+                  afrActualHz = d?.refreshRate ?: 0f
+                  if (!afrListenerRegistered) {
+                      afrDisplayManager.registerDisplayListener(afrListener, android.os.Handler(android.os.Looper.getMainLooper()))
+                      afrListenerRegistered = true
+                  }
+          ''')
+          once("        super.onStop()\n",'''        if (afrListenerRegistered) {
+                      afrDisplayManager.unregisterDisplayListener(afrListener)
+                      afrListenerRegistered = false
+                  }
+                  clearAfrPreference()
+                  super.onStop()
+          ''')
+          a="        window.attributes = window.attributes.apply { preferredDisplayModeId = 0 }\n        applyHdr(null)"
+          once(a,"        applyHdr(null)")
+          a="        lastRequestedFrameRate = fps\n        when {"
+          once(a,'''        lastRequestedFrameRate = fps
+                  if (Build.VERSION.SDK_INT >= 31 && !(cinema || kotlin.math.abs(fps-25f)<0.25f))
+                      releaseIncompatibleAfrPreference(fps)
+                  when {''')
+          a="            pickDisplayMode(fps)\n        }\n    }\n\n    private fun pickDisplayMode(fps: Float)"
+          once(a,"            pickDisplayMode(fps)\n        }\n        recordAfrRequest(fps)\n    }\n\n    private fun pickDisplayMode(fps: Float)")
+          a="        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }"
+          once(a,"        if (window.attributes.preferredDisplayModeId != best.modeId)\n            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }")
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          a="    private var priorVsync = 0L"
+          once(a,a+'''
+              @Volatile private var timingEpoch = 0
+              private var renderTimingEpoch = -1
+              @Volatile private var afrReport = "not requested"
+              fun updateAfrReport(report: String) { afrReport = report }
+              // UI-thread only: the GL thread owns its own cadence state.
+              fun resetDisplayTiming() {
+                  refreshAnchor = 0L
+                  refreshPeriod = 20000000L
+                  refreshCount = 0
+                  refreshIndex = 0
+                  priorVsync = 0L
+                  refreshHz = display?.refreshRate ?: 0f
+                  timingEpoch++
+              }
+          ''')
+          once("                refreshCount=0; refreshIndex=0; priorVsync=0L","                resetDisplayTiming()")
+          a="        if (!gridFresh) return\n        if (srcH!=720"
+          once(a,'''        if (!gridFresh) return
+                  val epoch = timingEpoch
+                  if (renderTimingEpoch != epoch) {
+                      renderTimingEpoch = epoch
+                      gridTarget = 0L
+                      priorStamp = 0L
+                      cadenceConfidence = 0
+                  }
+                  if (srcH!=720''')
+          once("        gridTarget=target\n        if (android.opengl.EGLExt.eglPresentationTimeANDROID(","        if (epoch != timingEpoch) return\n        gridTarget=target\n        if (android.opengl.EGLExt.eglPresentationTimeANDROID(")
+          a='return "Source: " + srcW'
+          once(a,'return "AFR: " + afrReport + "\\nSource: " + srcW')
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC4-Isotropic9.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-AFR.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-RC4-Isotropic9.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC4-Isotropic9.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC4-Isotropic9.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Isotropic9-AFR.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-AFR.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-AFR.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-RC4-Isotropic9-APK
-          path: dist/Reflite-RC4-Isotropic9.apk
+          name: Reflite-Isotropic9-AFR-APK
+          path: dist/Reflite-Isotropic9-AFR.apk
