@@ -1332,7 +1332,7 @@ jobs:
           start=s.index("    private fun showRefliteScalerDialog()")
           end=s.index("    private fun applyRefliteScaler()",start)
           menu=s[start:end]
-          menu=once(menu,'"FSRCNNX Neural (SDR)"','"Upscaling (SDR)",\\n            "Upscaling + HDR10 (720p SDR)"')
+          menu=once(menu,'"FSRCNNX Neural (SDR)"','"Upscaling (SDR)",\n            "Upscaling + HDR10 (720p SDR)"')
           menu=once(menu,"if (referenceScalerEnabled) 1 else 0",'if (!referenceScalerEnabled) 0 else if (getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("hdr_upscale", true)) 2 else 1')
           menu=once(menu,"                referenceScalerEnabled = which == 1\n                getSharedPreferences(\"reflite_video\", MODE_PRIVATE).edit()\n                    .putBoolean(\"neural_enabled\", referenceScalerEnabled).apply()","                val settings = getSharedPreferences(\"reflite_video\", MODE_PRIVATE)\n                val wantHdr = which == 2\n                val currentHdr = settings.getBoolean(\"hdr_upscale\", true)\n                if (referenceScalerEnabled && scalerView != null && wantHdr != currentHdr && which != 0) {\n                    referenceScalerEnabled = false\n                    applyRefliteScaler()\n                }\n                referenceScalerEnabled = which != 0\n                settings.edit().putBoolean(\"neural_enabled\", referenceScalerEnabled)\n                    .putBoolean(\"hdr_upscale\", wantHdr).apply()")
           s=s[:start]+menu+s[end:]
