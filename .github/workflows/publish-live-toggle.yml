@@ -1,0 +1,19 @@
+name: Publish live HDR toggle APK
+on:
+  push:
+    branches: [reflite-live-toggle-publish]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish verified and device-tested artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47531128231 --name Reflite-FP16-Live-Toggle-APK --dir dist
+          test -s dist/Reflite-FP16-Live-Toggle.apk
+          gh release create reflite-fp16-live-toggle dist/Reflite-FP16-Live-Toggle.apk --target ba2af148c96ba053019e58ea52dc1e198b9a62bf --title "Reflite FP16 HDR10 live toggle" --notes "Real-time SDR-to-HDR10 conversion for 720p SDR on Shield, with selectable original, SDR upscaling and HDR upscaling modes. Switch between upscaling modes during playback with automatic pause and resume. Tested on Shield. Separate app ID from stable Reflite." --prerelease
