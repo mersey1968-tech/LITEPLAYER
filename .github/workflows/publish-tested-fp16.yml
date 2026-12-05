@@ -1,0 +1,19 @@
+name: Publish tested FP16 APK
+on:
+  push:
+    branches: [reflite-fp16-publish]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retrieve original tested artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47457602650 --name Reflite-Isotropic9-FP16-PQ-APK --dir dist
+          test -s dist/Reflite-Isotropic9-FP16-PQ.apk
+          gh release create reflite-fp16-hdr10-test dist/Reflite-Isotropic9-FP16-PQ.apk --target 4f10f5ef1ea209959a74b8f021df458be2384ae3 --title "Reflite FP16 HDR10 test" --notes "Experimental 720p SDR-to-HDR10 conversion using FP16 EGL. Tested on NVIDIA Shield with Sony Bravia HDR10 confirmation. Separate app ID; existing Reflite installation is unaffected." --prerelease
