@@ -1,7 +1,7 @@
-name: Reflite FP16 EGL PQ Probe
+name: Reflite Selectable HDR10
 on:
   push:
-    branches: [reflite-isotropic9-fp16-pq]
+    branches: [reflite-isotropic9-fp16-selectable]
   workflow_dispatch:
 jobs:
   build:
@@ -1327,7 +1327,16 @@ jobs:
               return s.replace(a,b,1)
           p=root/"MainActivity.kt"
           s=p.read_text()
-          s=once(s,"ReferenceScalerView(this)","ReferenceScalerView(this, fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28)")
+          # Preserve original, SDR upscale, and HDR upscale as explicit modes.
+          # Change the persisted HDR choice only after releasing the old EGL surface.
+          start=s.index("    private fun showRefliteScalerDialog()")
+          end=s.index("    private fun applyRefliteScaler()",start)
+          menu=s[start:end]
+          menu=once(menu,'"FSRCNNX Neural (SDR)"','"Upscaling (SDR)",\\n            "Upscaling + HDR10 (720p SDR)"')
+          menu=once(menu,"if (referenceScalerEnabled) 1 else 0",'if (!referenceScalerEnabled) 0 else if (getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("hdr_upscale", true)) 2 else 1')
+          menu=once(menu,"                referenceScalerEnabled = which == 1\n                getSharedPreferences(\"reflite_video\", MODE_PRIVATE).edit()\n                    .putBoolean(\"neural_enabled\", referenceScalerEnabled).apply()","                val settings = getSharedPreferences(\"reflite_video\", MODE_PRIVATE)\n                val wantHdr = which == 2\n                val currentHdr = settings.getBoolean(\"hdr_upscale\", true)\n                if (referenceScalerEnabled && scalerView != null && wantHdr != currentHdr && which != 0) {\n                    referenceScalerEnabled = false\n                    applyRefliteScaler()\n                }\n                referenceScalerEnabled = which != 0\n                settings.edit().putBoolean(\"neural_enabled\", referenceScalerEnabled)\n                    .putBoolean(\"hdr_upscale\", wantHdr).apply()")
+          s=s[:start]+menu+s[end:]
+          s=once(s,"ReferenceScalerView(this)",'ReferenceScalerView(this, getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("hdr_upscale", true) && fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28)')
           p.write_text(s)
           p=root/"ReferenceScalerView.kt"
           s=p.read_text()
@@ -1462,18 +1471,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-FP16-PQ.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-Selectable-HDR10.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Isotropic9-FP16-PQ.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-FP16-PQ.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-FP16-PQ.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Isotropic9-Selectable-HDR10.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-Selectable-HDR10.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-Selectable-HDR10.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Isotropic9-FP16-PQ-APK
-          path: dist/Reflite-Isotropic9-FP16-PQ.apk
+          name: Reflite-Isotropic9-Selectable-HDR10-APK
+          path: dist/Reflite-Isotropic9-Selectable-HDR10.apk
