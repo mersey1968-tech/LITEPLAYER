@@ -1,0 +1,19 @@
+name: Publish selectable HDR10 APK
+on:
+  push:
+    branches: [reflite-selectable-hdr10-publish]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish verified build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47528309506 --name Reflite-Isotropic9-Selectable-HDR10-APK --dir dist
+          test -s dist/Reflite-Isotropic9-Selectable-HDR10.apk
+          gh release create reflite-selectable-hdr10 dist/Reflite-Isotropic9-Selectable-HDR10.apk --target 17012c419133412c8ac60ad35839701c6de1759e --title "Reflite selectable SDR and HDR10 upscaling" --notes "Three selectable rendering modes: original, SDR upscaling, and HDR10 upscaling for 720p SDR. FP16 HDR10 output confirmed on the preceding Shield-tested build. New menu is build-verified but pending device testing. Installs separately from stable Reflite." --prerelease
