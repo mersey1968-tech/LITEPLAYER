@@ -1,7 +1,7 @@
-name: Reflite Native PQ Probe
+name: Reflite FP16 EGL PQ Probe
 on:
   push:
-    branches: [reflite-isotropic9-native-pq-probe]
+    branches: [reflite-isotropic9-fp16-pq]
   workflow_dispatch:
 jobs:
   build:
@@ -1316,7 +1316,7 @@ jobs:
           once(a,'return "AFR: " + afrReport + "\\nSource: " + srcW')
           p.write_text(s)
           PY
-      - name: Stage independent native-window PQ 720p probe
+      - name: Stage independent FP16 EGL PQ 720p probe
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -1332,9 +1332,8 @@ jobs:
           p=root/"ReferenceScalerView.kt"
           s=p.read_text()
           s=once(s,"class ReferenceScalerView(context: Context)","class ReferenceScalerView(context: Context, private val hdrRequested: Boolean = false)")
-          s=once(s,"    private var texVideo = 0","""    private external fun setNativePq(surface: android.view.Surface): Int
+          s=once(s,"    private var texVideo = 0","""    private var hdrConfigFloat = false
               @Volatile private var hdrSurfaceActive = false
-              private var hdrConfigTenBit = false
               private var texVideo = 0""")
           s=once(s,"import javax.microedition.khronos.egl.EGLConfig","""import javax.microedition.khronos.egl.EGL10
           import javax.microedition.khronos.egl.EGLDisplay
@@ -1343,40 +1342,57 @@ jobs:
           s=once(s,"        setRenderer(this)",'''        if (hdrRequested) {
                       setEGLConfigChooser(object : GLSurfaceView.EGLConfigChooser {
                           override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-                              val attrs = intArrayOf(0x3040, 0x40, 0x3033, 4, EGL10.EGL_NONE)
-                              val count = IntArray(1)
-                              check(egl.eglChooseConfig(display, attrs, null, 0, count) && count[0] > 0)
-                              val configs = arrayOfNulls<EGLConfig>(count[0])
-                              check(egl.eglChooseConfig(display, attrs, configs, configs.size, count))
-                              fun channel(cfg: EGLConfig, key: Int): Int {
-                                  val value = IntArray(1)
-                                  return if (egl.eglGetConfigAttrib(display,cfg,key,value)) value[0] else 0
+                              val extensions = egl.eglQueryString(display, EGL10.EGL_EXTENSIONS).orEmpty().split(" ")
+                              fun choose(attrs: IntArray): List<EGLConfig> {
+                                  val count = IntArray(1)
+                                  if (!egl.eglChooseConfig(display, attrs, null, 0, count) || count[0] == 0) return emptyList()
+                                  val configs = arrayOfNulls<EGLConfig>(count[0])
+                                  if (!egl.eglChooseConfig(display, attrs, configs, configs.size, count)) return emptyList()
+                                  return configs.take(count[0]).filterNotNull()
                               }
-                              val all = configs.filterNotNull()
-                              val ten = all.firstOrNull { channel(it,EGL10.EGL_RED_SIZE)==10 &&
-                                  channel(it,EGL10.EGL_GREEN_SIZE)==10 && channel(it,EGL10.EGL_BLUE_SIZE)==10 &&
-                                  channel(it,EGL10.EGL_ALPHA_SIZE)==2 }
-                              val eight = all.firstOrNull { channel(it,EGL10.EGL_RED_SIZE)==8 &&
-                                  channel(it,EGL10.EGL_GREEN_SIZE)==8 && channel(it,EGL10.EGL_BLUE_SIZE)==8 &&
-                                  channel(it,EGL10.EGL_ALPHA_SIZE)==0 }
-                              hdrConfigTenBit = ten != null
-                              return ten ?: eight ?: all.first()
+                              fun attribute(cfg: EGLConfig, key: Int): Int {
+                                  val value = IntArray(1)
+                                  return if (egl.eglGetConfigAttrib(display, cfg, key, value)) value[0] else -1
+                              }
+                              if ("EGL_EXT_pixel_format_float" in extensions &&
+                                  "EGL_EXT_gl_colorspace_bt2020_pq" in extensions &&
+                                  "EGL_EXT_surface_SMPTE2086_metadata" in extensions) {
+                                  val floatConfigs = choose(intArrayOf(
+                                      0x3040, 0x40, 0x3033, 4,
+                                      0x3339, 0x333B,
+                                      EGL10.EGL_RED_SIZE,16,EGL10.EGL_GREEN_SIZE,16,
+                                      EGL10.EGL_BLUE_SIZE,16,EGL10.EGL_ALPHA_SIZE,16,EGL10.EGL_NONE))
+                                  val fp16 = floatConfigs.firstOrNull { attribute(it,0x3339)==0x333B }
+                                  if (fp16 != null) {
+                                      hdrConfigFloat = true
+                                      return fp16
+                                  }
+                              }
+                              hdrConfigFloat = false
+                              val fixed = choose(intArrayOf(0x3040,0x40,0x3033,4,
+                                  EGL10.EGL_RED_SIZE,8,EGL10.EGL_GREEN_SIZE,8,
+                                  EGL10.EGL_BLUE_SIZE,8,EGL10.EGL_ALPHA_SIZE,0,EGL10.EGL_NONE))
+                              return fixed.firstOrNull { attribute(it,EGL10.EGL_RED_SIZE)==8 &&
+                                  attribute(it,EGL10.EGL_GREEN_SIZE)==8 && attribute(it,EGL10.EGL_BLUE_SIZE)==8 }
+                                  ?: fixed.firstOrNull() ?: error("No GLES3 SDR window config")
                           }
                       })
                       setEGLWindowSurfaceFactory(object : GLSurfaceView.EGLWindowSurfaceFactory {
                           override fun createWindowSurface(egl: EGL10, display: EGLDisplay, config: EGLConfig, nativeWindow: Any): EGLSurface {
                               hdrSurfaceActive = false
-                              val surface = egl.eglCreateWindowSurface(display,config,nativeWindow,null)
-                              if (surface != null && surface != EGL10.EGL_NO_SURFACE) {
-                                  val result = try {
-                                      System.loadLibrary("reflite_native_pq")
-                                      setNativePq(holder.surface)
-                                  } catch (e: Throwable) { -999 }
-                                  hdrSurfaceActive = result == 0
-                                  val msg = "Native PQ tag: " + result + "; RGB10: " + hdrConfigTenBit
-                                  post { android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_LONG).show() }
+                              if (hdrConfigFloat) {
+                                  val pq = egl.eglCreateWindowSurface(display,config,nativeWindow,
+                                      intArrayOf(0x309D,0x3340,EGL10.EGL_NONE))
+                                  if (pq != null && pq != EGL10.EGL_NO_SURFACE) {
+                                      hdrSurfaceActive = true
+                                      return pq
+                                  }
+                                  val failure = egl.eglGetError()
+                                  post { android.widget.Toast.makeText(context,"FP16 found; PQ EGL error 0x"+failure.toString(16),android.widget.Toast.LENGTH_LONG).show() }
+                              } else {
+                                  post { android.widget.Toast.makeText(context,"No floating-point HDR EGL config; using SDR",android.widget.Toast.LENGTH_LONG).show() }
                               }
-                              return surface
+                              return egl.eglCreateWindowSurface(display,config,nativeWindow,null)
                           }
                           override fun destroySurface(egl: EGL10, display: EGLDisplay, surface: EGLSurface) {
                               hdrSurfaceActive = false
@@ -1385,6 +1401,23 @@ jobs:
                       })
                   }
                   setRenderer(this)''')
+          a="    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {"
+          b='''    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                  if (hdrRequested && hdrSurfaceActive) {
+                      val d = android.opengl.EGL14.eglGetCurrentDisplay()
+                      val surface = android.opengl.EGL14.eglGetCurrentSurface(android.opengl.EGL14.EGL_DRAW)
+                      // P3-D65 mastering primaries inside a BT.2020 container; nominal 600-nit display.
+                      val metadata = intArrayOf(34000,16000,13250,34500,7500,3000,15635,16450,30000000,50)
+                      var applied = 0
+                      for (i in metadata.indices) {
+                          if (android.opengl.EGL14.eglSurfaceAttrib(d,surface,0x3341+i,metadata[i])) applied++
+                      }
+                      val bits = IntArray(1)
+                      android.opengl.GLES30.glGetIntegerv(0x0D52,bits,0)
+                      val msg = "FP16 PQ surface: R="+bits[0]+" bits; metadata "+applied+"/10"
+                      post { android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_LONG).show() }
+                  }'''
+          s=once(s,a,b)
           s=once(s,"Temporal720().also","Temporal720(hdrRequested && hdrSurfaceActive).also")
           # Keep the existing non-temporal HDR conversion consistent with the tagged surface.
           s,n=re.subn(r'(diagnosticEnabled,\s*)false(,\s*originalFrameHeight\s*=)',r'\g<1>(hdrRequested && hdrSurfaceActive)\2',s)
@@ -1415,48 +1448,32 @@ jobs:
           p.write_text(s)
           p=Path("proj/app/build.gradle.kts")
           s=p.read_text()
-          s=once(s,'applicationId = "com.example.reflite.gputest"','applicationId = "com.example.reflite.hdrprobe"')
+          s=once(s,'applicationId = "com.example.reflite.gputest"','applicationId = "com.example.reflite.fp16probe"')
           p.write_text(s)
           p=Path("proj/app/src/main/AndroidManifest.xml")
           s=p.read_text()
-          s=once(s,'android:label="Reflite"','android:label="Reflite HDR Test"')
+          s=once(s,'android:label="Reflite"','android:label="Reflite FP16 Test"')
           p.write_text(s)
-          print("720p native-window PQ probe staged; original cadence, audio and 1080p untouched")
+          print("720p FP16 EGL PQ probe staged; original cadence, audio and 1080p untouched")
           PY
-          cat > /tmp/reflite_native_pq.c <<'C'
-          #include <jni.h>
-          #include <android/native_window.h>
-          #include <android/native_window_jni.h>
-          JNIEXPORT jint JNICALL Java_com_example_liteplayer_ReferenceScalerView_setNativePq(JNIEnv* env,jobject self,jobject surface) {
-              ANativeWindow* w=ANativeWindow_fromSurface(env,surface);
-              if(!w) return -1;
-              const int pq=0x09c60000; /* BT.2020, ST2084, full range */
-              int ret=ANativeWindow_setBuffersDataSpace(w,pq);
-              ANativeWindow_release(w);
-              return ret;
-          }
-          C
-          bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$bin/aarch64-linux-android28-clang" -shared -fPIC -O2 /tmp/reflite_native_pq.c -landroid -o proj/app/src/main/jniLibs/arm64-v8a/libreflite_native_pq.so
-          "$bin/armv7a-linux-androideabi28-clang" -shared -fPIC -O2 /tmp/reflite_native_pq.c -landroid -o proj/app/src/main/jniLibs/armeabi-v7a/libreflite_native_pq.so
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-NativePQ-Probe.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Isotropic9-FP16-PQ.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Isotropic9-NativePQ-Probe.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-NativePQ-Probe.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-NativePQ-Probe.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Isotropic9-FP16-PQ.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Isotropic9-FP16-PQ.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Isotropic9-FP16-PQ.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Isotropic9-NativePQ-Probe-APK
-          path: dist/Reflite-Isotropic9-NativePQ-Probe.apk
+          name: Reflite-Isotropic9-FP16-PQ-APK
+          path: dist/Reflite-Isotropic9-FP16-PQ.apk
