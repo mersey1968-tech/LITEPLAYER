@@ -1353,6 +1353,22 @@ jobs:
           s=s.replace(a,"float base=clamp(splineLuma(uv),lo,hi);")
           p.write_text(s)
           PY
+      - name: Assign independent test.yuv package and launcher
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("proj/app/build.gradle.kts")
+          s,n=re.subn(r'applicationId\s*=\s*"[^"]+"','applicationId = "test.yuv"',p.read_text())
+          assert n==1
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          s,n=re.subn(r'android:label="Reflite"','android:label="test.yuv"',s)
+          assert n>=1
+          s=s.replace("com.example.reflite.gputest.fileprovider","test.yuv.fileprovider")
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
