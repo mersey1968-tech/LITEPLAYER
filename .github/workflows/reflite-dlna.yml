@@ -1504,7 +1504,7 @@ jobs:
           s=once(s,"        super.onDetachedFromWindow()","        super.onDetachedFromWindow()\n        if (closeRequested) releaseDetachedResources()")
           s=once(s,"    override fun onDrawFrame(gl: GL10?) {","    override fun onDrawFrame(gl: GL10?) {\n        if (closeRequested) return")
           start=s.index("    fun close() {")
-          end=s.index("\n    companion object",start)
+          end=s.index("\n    }",start)+len("\n    }")
           old=s[start:end]
           assert "queueEvent" in old and "surfaceTexture?.release()" in old
           s=s[:start]+"""    // Main thread: close before removing the view. GLSurfaceView joins
@@ -1536,6 +1536,14 @@ jobs:
               }
           """+s[end:]
           p.write_text(s)
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          s=once(s,'applicationId = "com.example.reflite.fp16probe"','applicationId = "com.rc0"')
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          s=once(s,'android:label="Reflite FP16 Test"','android:label="Reflite RC0"')
+          p.write_text(s)
           assert before=={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in protected}
           print("Lifecycle correction applied; all reconstruction shader and pipeline sources unchanged")
           PY
@@ -1545,18 +1553,19 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Lifecycle-Audit.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-RC0.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-Lifecycle-Audit.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Lifecycle-Audit.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Lifecycle-Audit.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-RC0.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-RC0.apk
+          "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC0.apk | grep -F "package: name='com.rc0'"
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-RC0.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-Lifecycle-Audit-APK
-          path: dist/Reflite-Lifecycle-Audit.apk
+          name: Reflite-RC0-APK
+          path: dist/Reflite-RC0.apk
