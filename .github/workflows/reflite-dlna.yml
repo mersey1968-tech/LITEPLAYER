@@ -1,7 +1,7 @@
-name: Reflite FP16 Live Mode Choice
+name: test.yuv
 on:
   push:
-    branches: [reflite-fp16-live-toggle]
+    branches: [test-yuv]
   workflow_dispatch:
 jobs:
   build:
@@ -1468,24 +1468,66 @@ jobs:
           p.write_text(s)
           print("720p FP16 EGL PQ probe staged; original cadence, audio and 1080p untouched")
           PY
+      - name: Native YCbCr temporal capture and reconstruction (no intermediate RGB)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          for height,width in [(720,1280),(1080,1920)]:
+              p=root/f"Temporal{height}.kt"
+              s=p.read_text()
+              s=once(s,'#extension GL_OES_EGL_image_external_essl3 : require','#extension GL_OES_EGL_image_external_essl3 : require\n        #extension GL_EXT_YUV_target : require')
+              s=once(s,'uniform samplerExternalOES video;','uniform highp __samplerExternal2DY2YEXT video;')
+              old='float y(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}'
+              assert s.count(old)==2
+              # Limited-range YCbCr, BT.709 SDR. Packed texture channels contain Y,Cb,Cr, not RGB.
+              s=s.replace(old,'float y(vec3 c){return (c.r-16./255.)*(255./219.);}')
+              s=once(s,'vec3 rgb=clamp(c+vec3(result-lum),0.,1.);','vec3 ycc=vec3(clamp(result*(219./255.)+16./255.,0.,1.),c.gb);')
+              s=once(s,'color=vec4(rgb,1.);','color=vec4(ycc,1.);')
+              s=once(s,'vec3 rgb=texture(image,uv).rgb;', '''vec3 ycc=texture(image,uv).rgb;
+                      float y709=(ycc.r-16./255.)*(255./219.);
+                      vec2 cbcr=(ycc.gb-vec2(128./255.))*(255./224.);
+                      vec3 rgb=clamp(vec3(y709+1.5748*cbcr.y,
+                          y709-.187324*cbcr.x-.468124*cbcr.y,
+                          y709+1.8556*cbcr.x),0.,1.);''')
+              s=once(s,f'repeat(2){{target({width},{height})}}',f'repeat(2){{target({width},{height},packed=true)}}')
+              p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          # Preserve explicit fallback; never announce native operation unless render actually ran.
+          for a,b in [
+              ("Temporal 720p active","test.yuv: native YUV 720p active"),
+              ("Temporal 1080p Cinema active","test.yuv: native YUV 1080p active"),
+              ("Temporal unavailable: FSRCNNX fallback","test.yuv: native YUV unavailable - RGB fallback"),
+              ("Temporal 1080p unavailable: FSRCNNX fallback","test.yuv: native YUV unavailable - RGB fallback")]:
+              if a in s: s=s.replace(a,b)
+          p.write_text(s)
+          p=Path("proj/app/build.gradle.kts")
+          p.write_text(once(p.read_text(),'applicationId = "com.example.reflite.fp16probe"','applicationId = "test.yuv"'))
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          p.write_text(once(p.read_text(),'android:label="Reflite FP16 Test"','android:label="test.yuv"'))
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-FP16-Live-Toggle.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/test.yuv.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-FP16-Live-Toggle.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-FP16-Live-Toggle.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-FP16-Live-Toggle.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/test.yuv.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/test.yuv.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/test.yuv.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-FP16-Live-Toggle-APK
-          path: dist/Reflite-FP16-Live-Toggle.apk
+          name: test.yuv-APK
+          path: dist/test.yuv.apk
