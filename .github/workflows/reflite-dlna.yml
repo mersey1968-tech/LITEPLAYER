@@ -1,7 +1,7 @@
-name: Reflite FP16 Live Mode Choice
+name: Reflite release lifecycle audit
 on:
   push:
-    branches: [reflite-fp16-live-toggle]
+    branches: [reflite-release-lifecycle-audit]
   workflow_dispatch:
 jobs:
   build:
@@ -1468,24 +1468,95 @@ jobs:
           p.write_text(s)
           print("720p FP16 EGL PQ probe staged; original cadence, audio and 1080p untouched")
           PY
+      - name: Correct decoder and GL surface teardown ordering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          protected=[root/name for name in ("Temporal720.kt","Temporal1080.kt","FsrcnnxPipeline.kt")]
+          protected += sorted(Path("proj/app/src/main/assets/reflite").glob("*.glsl"))
+          before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in protected}
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          a="            it.release()\n        }\n        referenceScalerEnabled = false"
+          b="""            it.removeListener(listener)
+                      it.removeAnalyticsListener(audioAnalytics)
+                      // A raw decoder Surface is owned by the scaler, not Media3.
+                      it.setVideoSurface(null)
+                  }
+                  val retiring = player
+                  player = null
+                  playerView.player = null
+                  referenceScalerEnabled = false"""
+          s=once(s,a,b)
+          s=once(s,"        currentVideoFormat = null\n        player = null\n        playerView.player = null","        currentVideoFormat = null\n        retiring?.release()")
+          s=once(s,"                (old?.parent as? ViewGroup)?.removeView(old)\n                old?.onPause()\n                old?.close()","                old?.close()\n                (old?.parent as? ViewGroup)?.removeView(old)")
+          p.write_text(s)
+          
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          s=once(s,"    private var surfaceTexture: SurfaceTexture? = null","    private var surfaceTexture: SurfaceTexture? = null\n    @Volatile private var closeRequested = false")
+          s=once(s,"        super.onDetachedFromWindow()","        super.onDetachedFromWindow()\n        if (closeRequested) releaseDetachedResources()")
+          s=once(s,"    override fun onDrawFrame(gl: GL10?) {","    override fun onDrawFrame(gl: GL10?) {\n        if (closeRequested) return")
+          start=s.index("    fun close() {")
+          end=s.index("\n    companion object",start)
+          old=s[start:end]
+          assert "queueEvent" in old and "surfaceTexture?.release()" in old
+          s=s[:start]+"""    // Main thread: close before removing the view. GLSurfaceView joins
+              // its rendering thread and destroys the private EGL context on detach.
+              // No GL work may be queued after that thread has exited.
+              fun close() {
+                  if (closeRequested) return
+                  closeRequested = true
+                  onSurfaceReady = null
+                  onFailure = null
+                  onHdrUnavailable = null
+                  onFirstNeuralFrame = null
+                  onCinemaReady = null
+                  if (!isAttachedToWindow) releaseDetachedResources()
+              }
+          
+              private fun releaseDetachedResources() {
+                  surfaceTexture?.setOnFrameAvailableListener(null)
+                  decoderSurface?.release()
+                  decoderSurface = null
+                  surfaceTexture?.release()
+                  surfaceTexture = null
+                  // Context-owned textures, framebuffers and programs have already
+                  // been destroyed with the EGL context. Drop Java references only.
+                  temporal720 = null
+                  temporal1080 = null
+                  neural16Pipeline = null
+                  neuralPipeline = null
+              }
+          """+s[end:]
+          p.write_text(s)
+          assert before=={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in protected}
+          print("Lifecycle correction applied; all reconstruction shader and pipeline sources unchanged")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-FP16-Live-Toggle.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Reflite-Lifecycle-Audit.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Reflite-FP16-Live-Toggle.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-FP16-Live-Toggle.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-FP16-Live-Toggle.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Reflite-Lifecycle-Audit.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Reflite-Lifecycle-Audit.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Reflite-Lifecycle-Audit.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Reflite-FP16-Live-Toggle-APK
-          path: dist/Reflite-FP16-Live-Toggle.apk
+          name: Reflite-Lifecycle-Audit-APK
+          path: dist/Reflite-Lifecycle-Audit.apk
