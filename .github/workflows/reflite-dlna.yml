@@ -1756,7 +1756,7 @@ jobs:
           # Cancel the gate only on explicit disabling or player teardown,
           # not transient track metadata gaps.
           a="        val activePlayer = player\n        if (!referenceScalerEnabled"
-          once(a,"        val activePlayer = player\n        if (!referenceScalerEnabled || activePlayer == null) {\n            cinemaGateEpoch++\n            cinemaPendingPlayer = null\n            cinemaGatePassed = false\n        }\n        if (!referenceScalerEnabled")
+          once(a,"        val activePlayer = player\n        if ((!referenceScalerEnabled && !hdrSwitchBusy) || activePlayer == null) {\n            cinemaGateEpoch++\n            cinemaPendingPlayer = null\n            cinemaGatePassed = false\n        }\n        if (!referenceScalerEnabled")
           # Keep instant taps. Accumulate repeat events against a virtual target,
           # show the original seek indicator, and commit only when the hold ends.
           once("private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN","""private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN
