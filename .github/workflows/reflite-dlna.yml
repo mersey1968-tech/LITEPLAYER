@@ -1732,24 +1732,91 @@ jobs:
                           '''+a)
           p.write_text(s)
           PY
+      - name: Stabilize cinema startup and held seeks without changing rendering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b,1)
+          # Allow a prepared, paused or temporarily buffering player to attach
+          # once the display cadence is confirmed. Reassert AFR only while waiting.
+          once("var requested = false","var requested = false\n                    var lastModeRequest = 0L")
+          once("if (!requested) {\n                                    requested = true","if (!requested || (!cinemaGatePassed && now-lastModeRequest >= 3000L && stableSince == 0L)) {\n                                    requested = true\n                                    lastModeRequest = now")
+          once("if (match && activePlayer.isPlaying) {","if (match && activePlayer.playbackState != Player.STATE_IDLE && activePlayer.playbackState != Player.STATE_ENDED) {")
+          once("if (now < deadline) h.postDelayed(this, 100L)","if (now < deadline) h.postDelayed(this, 100L)")
+          # Avoid letting a stale pending gate survive a user toggle or release.
+          once("private var cinemaGatePassed = false","private var cinemaGatePassed = false\n    private var cinemaGateEpoch = 0")
+          once("cinemaGatePassed = false\n                    val h","cinemaGatePassed = false\n                    val gateEpoch = ++cinemaGateEpoch\n                    val h")
+          once("cinemaPendingPlayer !== activePlayer) {","cinemaPendingPlayer !== activePlayer) {") if False else None
+          once("if (player !== activePlayer || !referenceScalerEnabled || isFinishing ||\n                                cinemaPendingPlayer !== activePlayer) {","if (gateEpoch != cinemaGateEpoch) return\n                            if (player !== activePlayer || !referenceScalerEnabled || isFinishing ||\n                                cinemaPendingPlayer !== activePlayer) {")
+          # Cancel the gate only on explicit disabling or player teardown,
+          # not transient track metadata gaps.
+          a="        val activePlayer = player\n        if (!referenceScalerEnabled"
+          once(a,"        val activePlayer = player\n        if (!referenceScalerEnabled || activePlayer == null) {\n            cinemaGateEpoch++\n            cinemaPendingPlayer = null\n            cinemaGatePassed = false\n        }\n        if (!referenceScalerEnabled")
+          # Keep instant taps. Accumulate repeat events against a virtual target,
+          # show the original seek indicator, and commit only when the hold ends.
+          once("private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN","""private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN
+              private var heldSeekPlayer: ExoPlayer? = null
+              private var heldSeekTarget = -1L
+              private var lastRemoteTarget = -1L
+              private val commitHeldSeek = Runnable { finishHeldSeek() }
+              private fun finishHeldSeek() {
+                  playerView.removeCallbacks(commitHeldSeek)
+                  val active = heldSeekPlayer
+                  val target = heldSeekTarget
+                  heldSeekPlayer = null
+                  heldSeekTarget = -1L
+                  lastRemoteTarget = -1L
+                  if (active != null && player === active && target >= 0L && !isFinishing && !isDestroyed) {
+                      active.seekTo(target)
+                  }
+              }""")
+          once("            seekRelative(seconds)\n            lastRemoteSeekAt = now","""            val active = player ?: return
+                      if (repeatCount == 0 || keyCode != lastRemoteSeekKey) {
+                          finishHeldSeek()
+                          seekRelative(seconds)
+                      } else {
+                          val duration = active.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                          val base = if (heldSeekPlayer === active && heldSeekTarget >= 0L) heldSeekTarget
+                              else lastRemoteTarget.takeIf { it >= 0L } ?: active.currentPosition
+                          val target = (base + seconds * 1000L).coerceAtLeast(0L)
+                              .let { if (duration != null) it.coerceAtMost(duration) else it }
+                          heldSeekPlayer = active
+                          heldSeekTarget = target
+                          showSeekFeedback(target,duration)
+                          playerView.removeCallbacks(commitHeldSeek)
+                          playerView.postDelayed(commitHeldSeek,350L)
+                      }
+                      lastRemoteSeekAt = now""")
+          once("                    lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n                    true // Avoid","                    finishHeldSeek()\n                    lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n                    true // Avoid")
+          once("            lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n            if (controlPanel","            finishHeldSeek()\n            lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n            if (controlPanel")
+          once("        active.seekTo(target)\n        seekTimeLabel.text","        lastRemoteTarget = target\n        active.seekTo(target)\n        showSeekFeedback(target,duration)\n    }\n\n    private fun showSeekFeedback(target: Long, duration: Long?) {\n        seekTimeLabel.text")
+          # Cancel uncommitted scrub work when leaving a file. Do not seek old media.
+          once("    private fun releasePlayer() {","    private fun releasePlayer() {\n        if (::playerView.isInitialized) playerView.removeCallbacks(commitHeldSeek)\n        heldSeekPlayer = null\n        heldSeekTarget = -1L\n        lastRemoteTarget = -1L\n        lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN")
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Diags.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Diags.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Diags.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Diags.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-Diags-APK
-          path: dist/Shining-Diags.apk
+          name: Shining-APK
+          path: dist/Shining.apk
