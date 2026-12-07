@@ -1,7 +1,7 @@
 name: Reflite Shining
 on:
   push:
-    branches: [reflite-shining]
+    branches: [shining-afr-race-only]
   workflow_dispatch:
 jobs:
   build:
@@ -1830,6 +1830,25 @@ jobs:
           # bounded enhancement to its existing texture-gated microcontrast.
           s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask',s)
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
+          p.write_text(s)
+          PY
+      - name: Guard AFR fallback against stale player and track callbacks
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b,1)
+          once("    private val frameTimes = ArrayList<Long>()","    private val frameTimes = ArrayList<Long>()\n    @Volatile private var afrPlayerEpoch = 0L\n    private var afrTrackEpoch = 0L")
+          once("private val frameListener = VideoFrameMetadataListener", "private fun frameListener(epoch: Long) = VideoFrameMetadataListener")
+          once("            synchronized(frameTimes) {\n                frameTimes.add(pts)", "            var trackEpoch = -1L\n            synchronized(frameTimes) {\n                if (epoch != afrPlayerEpoch || estimateDone || videoFps > 0f) return@VideoFrameMetadataListener\n                trackEpoch = afrTrackEpoch\n                frameTimes.add(pts)")
+          once("if (found > 0f) runOnUiThread { videoFps = found; applyFrameRate() }", "if (found > 0f) runOnUiThread {\n                if (epoch == afrPlayerEpoch && trackEpoch == afrTrackEpoch && videoFps <= 0f) {\n                    videoFps = found\n                    applyFrameRate()\n                }\n            }")
+          once("            videoFps = format?.frameRate?.takeIf { it > 0f } ?: 0f\n            estimateDone = videoFps > 0f\n            synchronized(frameTimes) { frameTimes.clear() }", "            synchronized(frameTimes) {\n                afrTrackEpoch++\n                videoFps = format?.frameRate?.takeIf { it > 0f } ?: 0f\n                estimateDone = videoFps > 0f\n                frameTimes.clear()\n            }")
+          once("it.setVideoFrameMetadataListener(frameListener)", "synchronized(frameTimes) {\n                    afrPlayerEpoch++\n                    afrTrackEpoch++\n                    estimateDone = false\n                    frameTimes.clear()\n                }\n                it.setVideoFrameMetadataListener(frameListener(afrPlayerEpoch))")
+          once("    private fun releasePlayer() {", "    private fun releasePlayer() {\n        synchronized(frameTimes) {\n            afrPlayerEpoch++\n            afrTrackEpoch++\n            estimateDone = true\n            frameTimes.clear()\n        }")
           p.write_text(s)
           PY
       - name: Build Reflite APK
