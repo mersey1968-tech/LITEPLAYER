@@ -54,16 +54,14 @@ class SmbAccess(username: String, password: String, domain: String = "", authMod
     // Use explicit SMB2/3 negotiation rather than relying on device defaults.
     private val context: CIFSContext = run {
         val props = Properties().apply {
-            // Nova normal SMB2 path uses multi-protocol negotiation for
-            // server-root share enumeration, not SMB2-only negotiation.
-            setProperty("jcifs.smb.client.minVersion", "SMB1")
+            // Refuse SMB1; require SMB2/3 negotiation.
+            setProperty("jcifs.smb.client.minVersion", "SMB202")
             setProperty("jcifs.smb.client.maxVersion", "SMB311")
-            setProperty("jcifs.smb.client.useSMB2Negotiation", "false")
+            setProperty("jcifs.smb.client.useSMB2Negotiation", "true")
             setProperty("jcifs.smb.client.dfs.disabled", "true")
             setProperty("jcifs.smb.client.attrExpirationPeriod", "30000")
-            // Nova disables enforced signing specifically for the IPC share,
-            // allowing compatibility with Windows server enumeration.
-            setProperty("jcifs.smb.client.ipcSigningEnforced", "false")
+            // Enforce signing for IPC; legacy servers may need upgrading.
+            setProperty("jcifs.smb.client.ipcSigningEnforced", "true")
             setProperty("jcifs.smb.client.snd_buf_size", "1048576")
             setProperty("jcifs.smb.client.rcv_buf_size", "1048576")
         }
@@ -123,7 +121,7 @@ class SmbAccess(username: String, password: String, domain: String = "", authMod
     /**
      * Media3's Matroska extractor often requests individual EBML bytes.
      * Going to Windows for every request stalls even a fast LAN. Read up to
-     * 64 KiB over SMB, then satisfy tiny extractor requests from memory.
+     * 256 KiB over SMB, then satisfy tiny extractor requests from memory.
      *
      * DataSpec.position is honored for seek/reopen; only delivered bytes
      * count against the advertised DataSpec length.
