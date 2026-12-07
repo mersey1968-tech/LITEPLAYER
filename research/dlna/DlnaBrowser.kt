@@ -42,18 +42,34 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
     private fun xml(bytes:ByteArray):Document {
         val f=DocumentBuilderFactory.newInstance()
         f.isNamespaceAware=true
+        f.isExpandEntityReferences=false
+        runCatching { f.isXIncludeAware=false }
+        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)
+        f.setFeature("http://xml.org/sax/features/external-general-entities",false)
+        f.setFeature("http://xml.org/sax/features/external-parameter-entities",false)
         runCatching { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true) }
         runCatching { f.setFeature("http://xml.org/sax/features/external-general-entities",false) }
         runCatching { f.setFeature("http://xml.org/sax/features/external-parameter-entities",false) }
         require(!String(bytes, Charsets.UTF_8).contains("<!DOCTYPE",true)) { "DOCTYPE rejected" }
         val builder=f.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> org.xml.sax.InputSource(java.io.StringReader("")) }
-        return builder.parse(bytes.inputStream())
+        require(bytes.size <= 4*1024*1024) { "XML response too large" }
+        val doc=builder.parse(bytes.inputStream())
+        val todo=java.util.ArrayDeque<Pair<org.w3c.dom.Node,Int>>()
+        todo.add(doc to 0)
+        var count=0
+        while(todo.isNotEmpty()){
+            val (node,depth)=todo.removeFirst()
+            require(++count <= 60000 && depth <= 64) { "XML complexity limit exceeded" }
+            var child=node.firstChild
+            while(child!=null){todo.add(child to (depth+1));child=child.nextSibling}
+        }
+        return doc
     }
     private fun Element.field(name:String):String =
         getElementsByTagNameNS("*",name).item(0)?.textContent?.trim().orEmpty()
     private fun request(url:URL, body:String?=null, service:String=""):ByteArray {
-        require(url.protocol=="http" || url.protocol=="https")
+        require((url.protocol=="http" || url.protocol=="https") && url.userInfo==null)
         checkCancelled()
         val c=url.openConnection() as HttpURLConnection
         val job=workerJob.get()
@@ -125,7 +141,11 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
             val base=root.field("URLBase").takeIf{it.isNotBlank()}?.let{URL(it)}?:u
             val services=root.getElementsByTagNameNS("*","service")
             val service=(0 until services.length).map{services.item(it) as Element}.first{it.field("serviceType").contains(":ContentDirectory:")}
-            Server(root.field("friendlyName").ifBlank{u.host},URL(base,service.field("controlURL")),service.field("serviceType"))
+            val serviceType=service.field("serviceType")
+            require(Regex("urn:schemas-upnp-org:service:ContentDirectory:[0-9]{1,3}").matches(serviceType))
+            val control=URL(base,service.field("controlURL"))
+            require(control.protocol in listOf("http","https") && control.userInfo==null && control.host.equals(u.host,true)) { "Unexpected DLNA control host" }
+            Server(root.field("friendlyName").ifBlank{u.host}.take(200),control,serviceType)
         }.onFailure { errors.add(location+" : "+(it.message?:it.javaClass.simpleName)) }.getOrNull() }
         if(servers.isEmpty())throw IllegalStateException("SSDP responses: "+locations.size+"; usable media servers: 0\n"+errors.take(5).joinToString("\n"))
         return servers.distinctBy{it.control.toString()}
@@ -149,10 +169,15 @@ internal class DlnaBrowser(private val activity: Activity, private val play: (Ur
                 }
                 val res=candidates.firstOrNull{it.getAttribute("protocolInfo").contains("DLNA.ORG_CI=0")}?:candidates.firstOrNull()
                 val url=res?.textContent?.trim()?.let{runCatching{URL(s.control,it)}.getOrNull()}?.takeIf{it.protocol=="http"||it.protocol=="https"}?.toString()
-                if(folder || (url!=null && e.field("class").contains("videoItem")))items.add(Item(e.getAttribute("id"),e.field("title"),folder,url))
+                if(folder || (url!=null && e.field("class").contains("videoItem"))) {
+                    require(items.size < 10000) { "Too many DLNA entries" }
+                    val itemId=e.getAttribute("id")
+                    if(itemId.length in 1..4096)items.add(Item(itemId,e.field("title").take(512),folder,url))
+                }
             }
             val n=response.field("NumberReturned").toIntOrNull()?:0
             if(n<=0)break
+            require(n<=10000-start) { "Invalid DLNA page count" }
             start+=n
             if(start>=(response.field("TotalMatches").toIntOrNull()?:start))break
         }
