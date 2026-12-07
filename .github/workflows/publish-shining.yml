@@ -1,0 +1,28 @@
+name: Publish approved Shining APK
+on:
+  push:
+    branches: [shining-public-release]
+    paths: ['.github/workflows/publish-shining.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shining-APK
+          run-id: 47880040951
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Publish original approved binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test -s dist/Shining.apk
+          unzip -tq dist/Shining.apk
+          sha256sum dist/Shining.apk
+          gh release create shining --target 26bb512ff218531135ef5c74e7c9b823ab9df839 --title "Shining — Shield video player" --notes "Public test build: approved picture processing and original frame-rate scheduling, prior to the experimental 29.97/60 Hz changes. Sideload on NVIDIA Shield. Feedback welcome." dist/Shining.apk
