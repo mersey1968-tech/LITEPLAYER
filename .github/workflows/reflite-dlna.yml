@@ -1832,81 +1832,36 @@ jobs:
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
           PY
-      - name: Automatic 720p 29.97 and 30 Hz midpoint scheduling
+      - name: Prefer 59.94 or 60 Hz for near-30 fps without changing source timing
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p=Path("proj/app/src/main/java/com/example/liteplayer/ReferenceScalerView.kt")
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
           s=p.read_text()
           def once(a,b):
               global s
               assert s.count(a)==1,(a,s.count(a))
               s=s.replace(a,b,1)
-          # Measure the 30 Hz display period separately. Keep the existing
-          # 50 Hz observer and scheduling branch exactly as before.
-          once("            priorVsync=t\n            refreshAnchor=t", """            if (priorVsync>0L && kotlin.math.abs(hz-30f)<0.15f) {
-                          val nominal=(1000000000.0/hz).toLong()
-                          val delta=t-priorVsync
-                          val ticks=((delta+nominal/2)/nominal).coerceAtLeast(1L)
-                          val sample=delta/ticks
-                          if (sample in 32000000L..35000000L) {
-                              refreshSamples[refreshIndex]=sample
-                              refreshIndex=(refreshIndex+1)%refreshSamples.size
-                              refreshCount=(refreshCount+1).coerceAtMost(refreshSamples.size)
-                              if (refreshCount>=5 && refreshIndex%5==0) {
-                                  val sorted=refreshSamples.copyOf(refreshCount).sortedArray()
-                                  refreshPeriod=sorted[sorted.size/2]
-                              }
+          # Allow the measured 29.451647 estimate to select the near-30 family
+          # without rewriting frame timestamps, changing speed, or relabelling FPS.
+          once("    private fun pickDisplayMode(fps: Float) {", """    private fun preferDoubleThirty(fps: Float): Boolean = fps in 29.3f..30.15f
+
+              private fun pickDisplayMode(fps: Float) {""")
+          once("if (Build.VERSION.SDK_INT >= 31 && !(cinema || kotlin.math.abs(fps-25f)<0.25f))","if (Build.VERSION.SDK_INT >= 31 && !(cinema || kotlin.math.abs(fps-25f)<0.25f || preferDoubleThirty(fps)))")
+          once("if (Build.VERSION.SDK_INT >= 31 && (cinema || kotlin.math.abs(fps-25f) < 0.25f)) {","if (Build.VERSION.SDK_INT >= 31 && (cinema || kotlin.math.abs(fps-25f) < 0.25f || preferDoubleThirty(fps))) {")
+          a="        } else {\n            modes.minByOrNull { m ->\n                val k = (m.refreshRate / fps).roundToInt().coerceAtLeast(1)"
+          b="""        } else if (preferDoubleThirty(fps)) {
+                      val desired = if (fps < 29.985f) 59.94f else 60f
+                      modes.filter { kotlin.math.abs(it.refreshRate-60f)<0.15f }
+                          .minByOrNull { kotlin.math.abs(it.refreshRate-desired) }
+                          ?: modes.minByOrNull { m ->
+                              val k = (m.refreshRate / fps).roundToInt().coerceAtLeast(1)
+                              kotlin.math.abs(m.refreshRate - fps * k) * 100f + k
                           }
-                      }
-                      priorVsync=t
-                      refreshAnchor=t""")
-          # Automatically engage only on a measured near-30 Hz display and
-          # a sustained near-30 fps input. One refresh per input frame.
-          once("        if (srcH!=720 || kotlin.math.abs(refreshHz-50f)>0.2f ||", """        if (srcH==720 && kotlin.math.abs(refreshHz-30f)<0.15f &&
-                      eglTiming.contains("presentation=true")) {
-                      scheduleMidpoint30(epoch)
-                      return
-                  }
-                  if (srcH!=720 || kotlin.math.abs(refreshHz-50f)>0.2f ||""")
-          once("    private fun scheduleMidpoint() {", """    private fun scheduleMidpoint30(epoch: Int) {
-                  val stamp=surfaceTexture?.timestamp ?: return
-                  val delta=stamp-priorStamp
-                  priorStamp=stamp
-                  if (delta in 30000000L..37000000L) {
-                      cadenceConfidence=(cadenceConfidence+1).coerceAtMost(12)
                   } else {
-                      // Do not invent frames or force an irregular source onto a fixed grid.
-                      cadenceConfidence=0
-                      gridTarget=0L
-                      return
-                  }
-                  val period=refreshPeriod
-                  if (cadenceConfidence<6 || period !in 32000000L..35000000L) return
-                  val now=System.nanoTime()
-                  val anchor=refreshAnchor
-                  if (anchor<=0L || now-anchor !in 0L..100000000L) {
-                      gridTarget=0L
-                      return
-                  }
-                  val lead=period/2
-                  val earliest=anchor+((now-anchor+lead+period/2+period-1)/period)*period-period/2
-                  var target=gridTarget+period
-                  if (gridTarget==0L || target<now+period/8 || target>now+period*2) {
-                      target=earliest
-                      gridResets++
-                  } else {
-                      val phase=Math.floorMod(target-anchor+period/2,period)
-                      val error=if (phase>period/2) phase-period else phase
-                      target-=error.coerceIn(-250000L,250000L)
-                  }
-                  if (epoch != timingEpoch) return
-                  gridTarget=target
-                  if (android.opengl.EGLExt.eglPresentationTimeANDROID(
-                      android.opengl.EGL14.eglGetCurrentDisplay(),
-                      android.opengl.EGL14.eglGetCurrentSurface(android.opengl.EGL14.EGL_DRAW),target)) gridFrames++
-              }
-              private fun scheduleMidpoint() {""")
+                      modes.minByOrNull { m ->
+                          val k = (m.refreshRate / fps).roundToInt().coerceAtLeast(1)"""
+          once(a,b)
           p.write_text(s)
           PY
       - name: Build Reflite APK
