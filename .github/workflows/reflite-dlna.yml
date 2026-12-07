@@ -1845,6 +1845,22 @@ jobs:
               s=s.replace(old,"float gain=203.+397.*"+uniform+"*knee*knee;")
               p.write_text(s)
           PY
+      - name: Protect reference near-black reconstruction
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          for name in ["Temporal720.kt","Temporal1080.kt"]:
+              p=root/name
+              s=p.read_text()
+              old="vec3 rgb=clamp(c+vec3(result-lum),0.,1.);"
+              assert s.count(old)==1,(name,s.count(old))
+              # In source-faithful mode prevent reconstructed luma from
+              # undershooting the local envelope in near-black regions.
+              # Enhanced mode retains the original result exactly.
+              s=s.replace(old,"if(detailExtra<.5 && lum<.08) result=max(result,mix(lo,result,smoothstep(.02,.08,lum)));\n            "+old)
+              p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
