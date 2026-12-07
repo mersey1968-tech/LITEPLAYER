@@ -1903,6 +1903,29 @@ jobs:
           done
           SH
           chmod +x proj/native/build.sh
+      - name: Configure optional persistent signing for future release builds
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          a='    buildTypes {'
+          assert s.count(a)==1
+          s=s.replace(a,'''    val permanentKey = providers.environmentVariable("SHINING_KEYSTORE").orNull
+              if (permanentKey != null) {
+                  signingConfigs.create("shiningRelease") {
+                      storeFile = file(permanentKey)
+                      storePassword = providers.environmentVariable("SHINING_STORE_PASSWORD").get()
+                      keyAlias = providers.environmentVariable("SHINING_KEY_ALIAS").get()
+                      keyPassword = providers.environmentVariable("SHINING_KEY_PASSWORD").get()
+                  }
+              }
+          '''+a)
+          a='        release {'
+          assert s.count(a)==1
+          s=s.replace(a,a+'\n            if (permanentKey != null) signingConfig = signingConfigs.getByName("shiningRelease")')
+          p.write_text(s)
+          PY
       - name: Export generated sources and dependency audit inputs
         run: |
           mkdir -p audit
@@ -1970,3 +1993,62 @@ jobs:
         with:
           name: Shining-Source-Audit
           path: audit/
+
+  export-clean-source:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shining-Source-Audit
+          path: /tmp/shining-audit
+      - name: Create directly buildable source snapshot
+        run: |
+          set -euo pipefail
+          tar -xzf /tmp/shining-audit/assembled-project.tar.gz -C /tmp/shining-audit
+          src=/tmp/shining-audit/proj
+          rm -rf "$src/.github" "$src/app/src/main/jniLibs"
+          cp /tmp/shining-audit/picture-algorithms.sha256 "$src/approved-picture-algorithms.sha256"
+          sed -i 's|  proj/|  |g' "$src/approved-picture-algorithms.sha256"
+          (cd "$src" && sha256sum -c approved-picture-algorithms.sha256)
+          cp /tmp/shining-audit/runtime-dependencies.txt "$src/runtime-dependencies.txt"
+          cat > "$src/README.md" <<'MD'
+          # Shining — assembled Android source
+
+          Standalone maintenance source generated from the approved Shining release pipeline.
+          Both ARM architectures are retained; reconstruction and motion algorithms are unchanged.
+
+          Build on Linux with Java 17, Android SDK 36, NDK 27.2.12479018 and Gradle 8.9:
+
+              bash native/build.sh
+              gradle :app:assembleDebug
+
+          Debug build type is non-debuggable but uses the local debug signing key.
+          Do not publish it as an upgrade. For a permanently signed release, provision a
+          protected keystore outside the repository and set SHINING_KEYSTORE,
+          SHINING_STORE_PASSWORD, SHINING_KEY_ALIAS, and SHINING_KEY_PASSWORD in a
+          trusted environment, then run gradle :app:assembleRelease.
+          Verify signing certificate and complete licensing review before distribution.
+
+          Check the reconstruction lock with sha256sum -c approved-picture-algorithms.sha256.
+          Upstream dependency versions appear in runtime-dependencies.txt.
+          This source snapshot is not a release or a declaration of completed license compliance.
+          MD
+          cat > "$src/.gitignore" <<'EOF'
+          .gradle/
+          **/build/
+          local.properties
+          *.jks
+          *.keystore
+          app/src/main/jniLibs/
+          EOF
+          git config user.name "Shining CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan shining-clean-source
+          cp -a "$src/." .
+          git add -A
+          git commit -m "Consolidate audited Shining Android source and native build inputs"
+          git push origin HEAD:refs/heads/shining-clean-source
