@@ -1,7 +1,7 @@
-name: Reflite Shining
+name: Shining maintenance audit
 on:
   push:
-    branches: [reflite-shining]
+    branches: [shining-maintenance]
   workflow_dispatch:
 jobs:
   build:
@@ -1832,6 +1832,46 @@ jobs:
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
           PY
+      - name: Lifecycle, privacy and opt-in diagnostics maintenance
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          s=once(s,"    override fun onStop() {","    override fun onStop() {\n        activeDlnaBrowser?.cancel()")
+          s=once(s,'val summary = failure.javaClass.name + ": " + failure.message.orEmpty()','val summary = failure.javaClass.name')
+          # Do not include exception messages which can embed authenticated URLs.
+          p.write_text(s)
+          p=Path("proj/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          if 'android:allowBackup=' in s:
+              s=re.sub(r'android:allowBackup="[^"]*"','android:allowBackup="false"',s)
+          else:
+              s=once(s,"<application","<application android:allowBackup=\"false\"")
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          # Keep timing capability discovery and midpoint scheduling intact.
+          # Gate expensive EGL timestamp probing behind explicit diagnostics.
+          s=once(s,"private fun measurePresentation() {","private fun measurePresentation() {\n        if (!gpuDiagEnabled) { frameIds.clear(); lastPresented=0L; return }")
+          # Reset native probe state when EGL is recreated, not on every frame.
+          s=once(s,"gpuQuery=0;gpuQueryPending=false;gpuQueryActive=false;gpuSeenEpoch=-1","gpuQuery=0;gpuQueryPending=false;gpuQueryActive=false;gpuSeenEpoch=-1\n        frameIds.clear();lastPresented=0L;presentStatus=\"waiting\";nativeTiming=false")
+          p.write_text(s)
+          PY
+      - name: Export generated sources and dependency audit inputs
+        run: |
+          mkdir -p audit
+          cp /tmp/reflite_timing.c /tmp/shining_gpu.c audit/
+          find proj/app/src -type f -print0 | sort -z | xargs -0 sha256sum > audit/source-sha256.txt
+          tar --exclude=build --exclude=.gradle -czf audit/assembled-project.tar.gz proj
+      - name: Resolve exact runtime dependencies
+        working-directory: proj
+        run: gradle :app:dependencies --configuration debugRuntimeClasspath --no-daemon > ../audit/runtime-dependencies.txt
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
@@ -1845,11 +1885,16 @@ jobs:
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
           "$BT" -c -v 4 dist/Shining.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining.apk
+          "$(dirname "$BT")/apksigner" verify --verbose --print-certs dist/Shining.apk | tee audit/signing-certificate.txt
           if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-APK
+          name: Shining-Maintenance-APK
           path: dist/Shining.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shining-Source-Audit
+          path: audit/
