@@ -1808,34 +1808,28 @@ jobs:
           def once(s,a,b):
               assert s.count(a)==1,(a,s.count(a))
               return s.replace(a,b,1)
-          # Reference JPEGs describe the finished grade, not a transfer
-          # function for unrelated material. Preserve source tonal timing;
-          # do not normalize saturation or contrast to scene statistics.
-          for name,base,delta,ready in [
-              ("Temporal720.kt","1.105",".055","G.glUniform1f(readyLocation,if(ready)1f else 0f);draw()"),
-              ("Temporal1080.kt",".22",".02",'G.glUniform1f(G.glGetUniformLocation(reconstruct,"ready"),if(ready)1f else 0f);draw()')
+          for name,base,delta,shadow,chroma,contrast in [
+              ("Temporal720.kt","1.105",".055",".15",".18",".30"),
+              ("Temporal1080.kt",".22",".02",".20",".16",".32")
           ]:
               p=root/name
               s=p.read_text()
-              a=s.index("private val present=program(")
-              end=s.index('    """)',a)
-              present=s[a:end]
-              start=present.index("            float Y=dot(rgb,vec3(.2126,.7152,.0722));")
-              stop=present.index("            color=vec4(",start)
-              present=present[:start]+"            float scale=1.;\n"+present[stop:]
-              s=s[:a]+present+s[end:]
+              s=once(s,"enhanced*("+chroma+"*chroma+vec3("+contrast+"*Y","enhanced*(0.0*chroma+vec3(0.0*Y")
+              s=once(s,"1.-enhanced*"+shadow+"*(1.-smoothstep(0.,.28,Y))","1.")
               s=once(s,"uniform sampler2D cur,old,flow,history;uniform float ready;","uniform sampler2D cur,old,flow,history;uniform float ready;uniform float detailExtra;")
               s=once(s,"lum+"+base+"*detail","lum+("+base+"+"+delta+"*detailExtra)*detail")
               s=once(s,'private val shiningLocation=G.glGetUniformLocation(present,"enhanced")','private val shiningLocation=G.glGetUniformLocation(present,"enhanced")\n    private val shiningDetailLocation=G.glGetUniformLocation(reconstruct,"detailExtra")')
-              s=once(s,ready,ready.replace(";draw()",';G.glUniform1f(shiningDetailLocation,if(ShiningPresentation.enhanced)1f else 0f);draw()'))
+              s,n=re.subn(r'(G\.glUniform1f\((?:readyLocation|G\.glGetUniformLocation\(reconstruct,"ready"\)),if\(ready\)1f else 0f\))\s*;\s*draw\(\)',r'\1;G.glUniform1f(shiningDetailLocation,if(ShiningPresentation.enhanced)1f else 0f);draw()',s)
+              assert n==1,(name,n)
               p.write_text(s)
           p=root/"FsrcnnxPipeline.kt"
           s=p.read_text()
-          s=once(s,"reconstructed*=1.0-uShiningEnhanced*shadowDepth*shadowRange;","")
-          a=s.index("                float tone=dot(reconstructed,vec3(.2126,.7152,.0722));")
-          b=s.index("                outColor=vec4(uHdr>0.5?",a)
-          s=s[:a]+s[b:]
-          s=once(s,"finalY+microBoost*textureMask*edgeMask*toneMask","finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask")
+          s=once(s,"reconstructed*=1.0-uShiningEnhanced*shadowDepth*shadowRange;","reconstructed*=1.0;")
+          s=once(s,"uShiningEnhanced*(.16*chroma+vec3(.32*tone","uShiningEnhanced*(0.0*chroma+vec3(0.0*tone")
+          # Fallback retains existing detail protection and adds only a small
+          # bounded enhancement to its existing texture-gated microcontrast.
+          s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask',s)
+          if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
           PY
       - name: Build Reflite APK
