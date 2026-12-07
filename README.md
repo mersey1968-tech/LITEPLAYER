@@ -52,7 +52,7 @@ Historical LitePlayer and Reflite snapshots are retained for reproducibility. De
 
 ## Licensing and acknowledgements
 
-Shining incorporates third-party components including AndroidX Media3, FSRCNNX (igv), FFmpeg-derived audio code, Nextlib, jcifs-ng and adaptations from Nova Video Player and Jellyfin-related projects. Third-party components remain subject to their respective licenses. A consolidated redistribution audit is in progress; no blanket repository license is asserted.
+Shining incorporates third-party components including AndroidX Media3, FSRCNNX (igv), FFmpeg-derived audio code, Nextlib, jcifs-ng and adaptations from Nova Video Player and Jellyfin-related projects. Third-party components remain subject to their respective licenses. The [third-party component and distribution audit](THIRD_PARTY_NOTICES.md) records exact upstream versions, license evidence and unresolved release blockers. No blanket repository license is asserted.
 
 See the [source attribution](https://github.com/mersey1968-tech/LITEPLAYER/blob/26bb512ff218531135ef5c74e7c9b823ab9df839/source-review/IEC_SOURCE_ATTRIBUTION.txt) for IEC audio code and the model headers for FSRCNNX attribution.
 
