@@ -1,7 +1,7 @@
 name: Reflite Shining
 on:
   push:
-    branches: [reflite-shining]
+    branches: [shining-ffmpeg-clean-control]
   workflow_dispatch:
 jobs:
   build:
@@ -1831,6 +1831,15 @@ jobs:
           s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask',s)
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
+          PY
+      - name: Update FFmpeg dependency only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/build.gradle.kts")
+          s=p.read_text()
+          assert s.count('1.7.1-0.9.0')==1
+          p.write_text(s.replace('1.7.1-0.9.0','1.11.1-0.19.0'))
           PY
       - name: Build Reflite APK
         working-directory: proj
