@@ -1865,6 +1865,12 @@ jobs:
           # Explicit nullable handling for the entire mode selection expression.
           once("val best = if (kotlin.math.abs(fps-25f) < 0.25f) {","val best = (if (kotlin.math.abs(fps-25f) < 0.25f) {")
           once("        } ?: return\n        if (window.attributes.preferredDisplayModeId != best.modeId)","        }) ?: return\n        if (window.attributes.preferredDisplayModeId != best.modeId)")
+          # Use the same display target in both Android voting mechanisms.
+          # Source FPS and all decoder/presentation timestamps remain unchanged.
+          once("        lastRequestedFrameRate = fps\n","        lastRequestedFrameRate = fps\n        val displayVote = if (preferDoubleThirty(fps)) {\n            val display = window.decorView.display\n            val mode = display?.mode\n            val target = if (fps < 29.985f) 59.94f else 60f\n            display?.supportedModes?.filter { mode != null && it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight && kotlin.math.abs(it.refreshRate-60f)<0.15f }?.minByOrNull { kotlin.math.abs(it.refreshRate-target) }?.refreshRate ?: fps\n        } else fps\n")
+          once("                fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS","                displayVote, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS")
+          once("surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)","surface.setFrameRate(displayVote, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)")
+          once('" actualHz=" + afrActualHz + " changed=" + afrChangedSinceRequest + " " + status','" actualHz=" + afrActualHz + " changed=" + afrChangedSinceRequest + " " + status + " modes=" + (window.decorView.display?.supportedModes?.filter { it.physicalWidth == window.decorView.display?.mode?.physicalWidth && it.physicalHeight == window.decorView.display?.mode?.physicalHeight }?.joinToString(",") { it.refreshRate.toString() } ?: "?")')
           p.write_text(s)
           PY
       - name: Build Reflite APK
