@@ -1516,6 +1516,60 @@ jobs:
           p=Path("proj/app/src/main/AndroidManifest.xml")
           p.write_text(once(p.read_text(),'android:label="Reflite FP16 Test"','android:label="Shining"'))
           PY
+      - name: Extend HDR conversion and picture profiles to 1080p and cropped films
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          s=once(s,"Upscaling + HDR10 (720p SDR)","Upscaling + HDR10 (SDR up to 1080p)")
+          s=once(s,"format?.width == 1280 && format.height == 720","allowedForReferenceScaler(format)")
+          s=once(s,"activeHdrUpscale && fmt.width == 1280 && fmt.height == 720 && android.os.Build.VERSION.SDK_INT >= 28","activeHdrUpscale && allowedForReferenceScaler(fmt) && android.os.Build.VERSION.SDK_INT >= 28")
+          p.write_text(s)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          s=once(s,"Temporal1080().also","Temporal1080(hdrRequested && hdrSurfaceActive).also")
+          p.write_text(s)
+          p=root/"Temporal720.kt"
+          s=p.read_text()
+          pq=re.search(r'vec3 toPQ\(vec3 rgb\) \{.*?\n\s*\}',s,re.S)
+          assert pq is not None
+          pq=pq.group()
+          s=once(s,"enhanced*(.12*chroma+vec3(.18*Y","enhanced*(.18*chroma+vec3(.30*Y")
+          p.write_text(s)
+          p=root/"Temporal1080.kt"
+          s=p.read_text()
+          s=once(s,"internal class Temporal1080 {","internal class Temporal1080(private val hdrOutput: Boolean = false) {")
+          s=once(s,"uniform float enhanced;\n        void main(){","uniform float enhanced;\n        "+pq+"\n        void main(){")
+          a="float Y=dot(rgb,vec3(.2126,.7152,.0722));"
+          b=a+"""
+              vec3 chroma=rgb-vec3(Y);
+              rgb=clamp(rgb+enhanced*(.16*chroma+vec3(.32*Y*(1.-Y)*(2.*Y-1.))),0.,1.);
+              Y=dot(rgb,vec3(.2126,.7152,.0722));"""
+          s=once(s,a,b)
+          s=once(s,"color=vec4(rgb*scale,1.);",'color=vec4('+chr(36)+'{if (hdrOutput) "toPQ(rgb*scale)" else "rgb*scale"},1.);')
+          p.write_text(s)
+          p=root/"FsrcnnxPipeline.kt"
+          s=p.read_text()
+          s=once(s,"uniform float uHdr;","uniform float uHdr;\n            uniform float uShiningEnhanced;")
+          s=once(s,"reconstructed*=1.0-shadowDepth*shadowRange;","reconstructed*=1.0-uShiningEnhanced*shadowDepth*shadowRange;")
+          a=s.index("                // Gentle SDR midtone S curve")
+          b=s.index("                outColor=vec4(uHdr>0.5?",a)
+          s=s[:a]+"""                float tone=dot(reconstructed,vec3(.2126,.7152,.0722));
+                          vec3 chroma=reconstructed-vec3(tone);
+                          reconstructed=clamp(reconstructed+uShiningEnhanced*(.16*chroma+vec3(.32*tone*(1.-tone)*(2.*tone-1.))),0.,1.);
+          """+s[b:]
+          s,n=re.subn(r'vec3 sdrToHdr10\(vec3 rgb\) \{.*?\n\s*\}',lambda _:pq.replace("toPQ(","sdrToHdr10(",1),s,count=1,flags=re.S)
+          assert n==1
+          a='setUniform1f(composite,"uHdr",if(hdr)1f else 0f)'
+          s=once(s,a,a+'\n        setUniform1f(composite,"uShiningEnhanced",if(ShiningPresentation.enhanced)1f else 0f)')
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
