@@ -1,7 +1,7 @@
 name: Reflite Shining
 on:
   push:
-    branches: [reflite-shining]
+    branches: [shining-reference-eotf]
   workflow_dispatch:
 jobs:
   build:
@@ -1831,6 +1831,19 @@ jobs:
           s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask',s)
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
+          PY
+      - name: Preserve reference EOTF in source faithful profile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          for name,uniform in [("Temporal720.kt","enhanced"),("Temporal1080.kt","enhanced"),("FsrcnnxPipeline.kt","uShiningEnhanced")]:
+              p=root/name
+              s=p.read_text()
+              old="float gain=203.+397.*knee*knee;"
+              assert s.count(old)==1,(name,s.count(old))
+              s=s.replace(old,"float gain=203.+397.*"+uniform+"*knee*knee;")
+              p.write_text(s)
           PY
       - name: Build Reflite APK
         working-directory: proj
