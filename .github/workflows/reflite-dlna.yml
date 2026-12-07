@@ -1570,24 +1570,186 @@ jobs:
           s=once(s,a,a+'\n        setUniform1f(composite,"uShiningEnhanced",if(ShiningPresentation.enhanced)1f else 0f)')
           p.write_text(s)
           PY
+      - name: Optional asynchronous GPU timer diagnostics
+        run: |
+          cat > /tmp/shining_gpu.c <<'C'
+          #include <jni.h>
+          #include <EGL/egl.h>
+          #include <GLES3/gl3.h>
+          #include <stdint.h>
+          typedef void (*gen_fn)(GLsizei,GLuint*);
+          typedef void (*begin_fn)(GLenum,GLuint);
+          typedef void (*end_fn)(GLenum);
+          typedef void (*get32_fn)(GLuint,GLenum,GLuint*);
+          typedef void (*get64_fn)(GLuint,GLenum,uint64_t*);
+          JNIEXPORT jint JNICALL Java_com_example_liteplayer_ReferenceScalerView_gpuTimerCreate(JNIEnv* e,jobject o) {
+            gen_fn gen=(gen_fn)eglGetProcAddress("glGenQueriesEXT");
+            if(!gen || !eglGetProcAddress("glBeginQueryEXT") || !eglGetProcAddress("glEndQueryEXT") ||
+               !eglGetProcAddress("glGetQueryObjectuivEXT") || !eglGetProcAddress("glGetQueryObjectui64vEXT")) return 0;
+            GLuint q=0;gen(1,&q);return (jint)q;
+          }
+          JNIEXPORT void JNICALL Java_com_example_liteplayer_ReferenceScalerView_gpuTimerBegin(JNIEnv* e,jobject o,jint q) {
+            begin_fn f=(begin_fn)eglGetProcAddress("glBeginQueryEXT"); if(f)f(0x88BF,(GLuint)q);
+          }
+          JNIEXPORT void JNICALL Java_com_example_liteplayer_ReferenceScalerView_gpuTimerEnd(JNIEnv* e,jobject o) {
+            end_fn f=(end_fn)eglGetProcAddress("glEndQueryEXT"); if(f)f(0x88BF);
+          }
+          JNIEXPORT jlong JNICALL Java_com_example_liteplayer_ReferenceScalerView_gpuTimerPoll(JNIEnv* e,jobject o,jint q) {
+            get32_fn available=(get32_fn)eglGetProcAddress("glGetQueryObjectuivEXT");
+            get64_fn result=(get64_fn)eglGetProcAddress("glGetQueryObjectui64vEXT");
+            if(!available || !result)return -3;
+            GLuint ready=0; available((GLuint)q,0x8867,&ready);
+            if(!ready)return -1;
+            uint64_t ns=0; result((GLuint)q,0x8866,&ns);
+            GLint disjoint=0;glGetIntegerv(0x8FBB,&disjoint);
+            return disjoint?-2:(jlong)ns;
+          }
+          C
+          bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 /tmp/shining_gpu.c -lEGL -lGLESv3 -o proj/app/src/main/jniLibs/arm64-v8a/libshining_gpu.so
+          "$bin/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 /tmp/shining_gpu.c -lEGL -lGLESv3 -o proj/app/src/main/jniLibs/armeabi-v7a/libshining_gpu.so
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"ReferenceScalerView.kt"
+          s=p.read_text()
+          a="    private val pending = AtomicBoolean(false)"
+          s=once(s,a,a+'''
+              @Volatile private var gpuDiagEnabled = false
+              @Volatile private var gpuDiagEpoch = 0
+              private var gpuSeenEpoch = -1
+              private var gpuQueryEpoch = -1
+              private var gpuQuery = 0
+              private var gpuQueryPending = false
+              private var gpuQueryActive = false
+              private var gpuDiagFresh = 0
+              @Volatile private var gpuCount = 0L
+              @Volatile private var gpuTotal = 0L
+              @Volatile private var gpuMax = 0L
+              @Volatile private var gpuOverBudget = 0L
+              @Volatile private var gpuDisjoint = 0L
+              @Volatile private var gpuDiagStatus = "Off"
+              @Volatile private var gpuBudgetNs = 0L
+              private external fun gpuTimerCreate(): Int
+              private external fun gpuTimerBegin(id: Int)
+              private external fun gpuTimerEnd()
+              private external fun gpuTimerPoll(id: Int): Long
+              fun startGpuDiagnostics(fps: Float) {
+                  gpuBudgetNs = if (fps > 0f && fps.isFinite()) (1000000000.0/fps).toLong() else 0L
+                  gpuDiagEpoch++
+                  gpuDiagStatus = "Starting"
+                  gpuDiagEnabled = true
+              }
+              fun stopGpuDiagnostics() { gpuDiagEnabled = false }
+              fun gpuDiagnosticReport(): String {
+                  val n = gpuCount
+                  val mean = if (n > 0L) gpuTotal.toDouble()/n/1000000.0 else 0.0
+                  val budget = gpuBudgetNs/1000000.0
+                  val ratio = if (n > 0 && budget > 0) "%.1f%%".format(java.util.Locale.US,100.0*mean/budget) else "unknown"
+                  return "GPU timer: " + gpuDiagStatus + (if(gpuDiagEnabled) " (sampling)" else " (stopped)") +
+                      "\\nHDR EGL: " + hdrSurfaceActive +
+                      "\\nProfile: " + (if(ShiningPresentation.enhanced) "Enhanced" else "Source faithful") +
+                      "\\nGPU samples: " + n + "\\nMean GPU ms: " + "%.2f".format(java.util.Locale.US,mean) +
+                      "\\nMax sampled GPU ms: " + "%.2f".format(java.util.Locale.US,gpuMax/1000000.0) +
+                      "\\nSource frame budget ms: " + "%.2f".format(java.util.Locale.US,budget) +
+                      "\\nSampled render time / budget: " + ratio +
+                      "\\nSamples exceeding budget: " + gpuOverBudget + "\\nDiscarded disjoint samples: " + gpuDisjoint +
+                      "\\nNot total GPU utilization; excludes buffer swap and system composition." +
+                      "\\n\\nCumulative playback counters:\\n" + diagnosticReport()
+              }
+              private fun sampleGpuTimer(newFrame: Boolean) {
+                  if (!gpuDiagEnabled || !newFrame) return
+                  if (gpuSeenEpoch != gpuDiagEpoch) {
+                      gpuSeenEpoch=gpuDiagEpoch;gpuDiagFresh=0
+                      gpuCount=0;gpuTotal=0;gpuMax=0;gpuOverBudget=0;gpuDisjoint=0
+                  }
+                  if (++gpuDiagFresh % 16 != 0) return
+                  try {
+                      if (gpuQuery == 0) {
+                          val ext = GLES30.glGetString(GLES30.GL_EXTENSIONS).orEmpty().split(" ")
+                          if ("GL_EXT_disjoint_timer_query" !in ext) {
+                              gpuDiagStatus="GPU timer extension unavailable";gpuDiagEnabled=false;return
+                          }
+                          System.loadLibrary("shining_gpu")
+                          gpuQuery=gpuTimerCreate()
+                          if(gpuQuery==0) { gpuDiagStatus="GPU timer entry points unavailable";gpuDiagEnabled=false;return }
+                      }
+                      if (gpuQueryPending) {
+                          val t=gpuTimerPoll(gpuQuery)
+                          if(t == -1L) return
+                          gpuQueryPending=false
+                          if(gpuQueryEpoch==gpuSeenEpoch) {
+                              if(t>=0L) {
+                                  gpuTotal+=t;gpuMax=maxOf(gpuMax,t)
+                                  if(gpuBudgetNs>0 && t>gpuBudgetNs)gpuOverBudget++
+                                  gpuCount++
+                              } else gpuDisjoint++
+                          }
+                      }
+                      gpuDiagStatus="EXT_disjoint_timer_query"
+                      gpuQueryEpoch=gpuSeenEpoch
+                      gpuTimerBegin(gpuQuery);gpuQueryActive=true
+                  } catch (_: Throwable) {gpuDiagStatus="GPU timer unavailable";gpuDiagEnabled=false}
+              }
+              private fun finishGpuTimer() {
+                  if (!gpuQueryActive) return
+                  gpuQueryActive=false
+                  try { gpuTimerEnd();gpuQueryPending=true }
+                  catch (_: Throwable) {gpuDiagStatus="GPU timer unavailable";gpuDiagEnabled=false}
+              }
+          ''')
+          a="    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {"
+          s=once(s,a,a+"\n        gpuQuery=0;gpuQueryPending=false;gpuQueryActive=false;gpuSeenEpoch=-1")
+          a="if (!hasVideoFrame) return"
+          s=once(s,a,a+"\n            sampleGpuTimer(newFrame)")
+          a="scheduleMidpoint()\n                    measurePresentation()"
+          s=once(s,a,"finishGpuTimer()\n                    "+a)
+          p.write_text(s)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s")'
+          s=once(s,a,a[:-1]+', "Diagnostics")')
+          a='val key = if (which == 0) "seekBack" else "seekForward"'
+          s=once(s,a,'''if (which == 2) {
+                              val view = scalerView
+                              if (view == null) {
+                                  AlertDialog.Builder(this).setTitle("Diagnostics").setMessage("Enable upscaling first.").setPositiveButton("OK",null).show()
+                              } else {
+                                  AlertDialog.Builder(this).setTitle("GPU diagnostics")
+                                      .setMessage(view.gpuDiagnosticReport())
+                                      .setPositiveButton("Start / reset") { _, _ ->
+                                          val fps = resolvedScalerFormat()?.frameRate?.takeIf { it > 0f } ?: videoFps
+                                          view.startGpuDiagnostics(fps)
+                                      }
+                                      .setNeutralButton("Stop") { _, _ -> view.stopGpuDiagnostics() }
+                                      .setNegativeButton("Close",null).show()
+                              }
+                              return@setItems
+                          }
+                          '''+a)
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Diags.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-Diags.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Diags.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Diags.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-APK
-          path: dist/Shining.apk
+          name: Shining-Diags-APK
+          path: dist/Shining-Diags.apk
