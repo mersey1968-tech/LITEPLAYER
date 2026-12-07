@@ -1862,6 +1862,9 @@ jobs:
                       modes.minByOrNull { m ->
                           val k = (m.refreshRate / fps).roundToInt().coerceAtLeast(1)"""
           once(a,b)
+          # Explicit nullable handling for the entire mode selection expression.
+          once("val best = if (kotlin.math.abs(fps-25f) < 0.25f) {","val best = (if (kotlin.math.abs(fps-25f) < 0.25f) {")
+          once("        } ?: return\n        if (window.attributes.preferredDisplayModeId != best.modeId)","        }) ?: return\n        if (window.attributes.preferredDisplayModeId != best.modeId)")
           p.write_text(s)
           PY
       - name: Build Reflite APK
