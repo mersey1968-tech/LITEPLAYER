@@ -1832,6 +1832,10 @@ jobs:
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
           PY
+      - name: Record approved image algorithm hashes before maintenance
+        run: |
+          mkdir -p audit
+          find proj/app/src/main -type f \( -name 'Temporal720.kt' -o -name 'Temporal1080.kt' -o -name 'FsrcnnxPipeline.kt' -o -name '*.glsl' -o -name '*.frag' \) -print0 | sort -z | xargs -0 sha256sum > audit/picture-algorithms.sha256
       - name: Lifecycle, privacy and opt-in diagnostics maintenance
         run: |
           python3 - <<'PY'
@@ -1866,6 +1870,7 @@ jobs:
       - name: Export generated sources and dependency audit inputs
         run: |
           mkdir -p audit
+          sha256sum -c audit/picture-algorithms.sha256
           cp /tmp/reflite_timing.c /tmp/shining_gpu.c audit/
           find proj/app/src -type f -print0 | sort -z | xargs -0 sha256sum > audit/source-sha256.txt
           tar --exclude=build --exclude=.gradle -czf audit/assembled-project.tar.gz proj
@@ -1888,6 +1893,19 @@ jobs:
           "$(dirname "$BT")/apksigner" verify --verbose --print-certs dist/Shining.apk | tee audit/signing-certificate.txt
           if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
+          fi
+      - name: Fetch the actual public APK for signing comparison
+        run: |
+          curl --fail --location --retry 3 https://github.com/mersey1968-tech/LITEPLAYER/releases/download/shining/Shining.apk -o /tmp/public-Shining.apk
+          echo 'a9af68652194f3af1ea55dd3535dfb7c50be091e82c1c88c12fe2522016d576f  /tmp/public-Shining.apk' | sha256sum -c -
+          BT=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$BT" verify --print-certs /tmp/public-Shining.apk > audit/public-signing-certificate.txt
+          grep 'certificate SHA-256 digest:' audit/public-signing-certificate.txt > /tmp/public-cert
+          grep 'certificate SHA-256 digest:' audit/signing-certificate.txt > /tmp/candidate-cert
+          if cmp -s /tmp/public-cert /tmp/candidate-cert; then
+            echo 'Signing certificate matches published APK' | tee audit/upgrade-signing-status.txt
+          else
+            echo 'Signing certificate differs; do not distribute as an in-place upgrade' | tee audit/upgrade-signing-status.txt
           fi
       - uses: actions/upload-artifact@v4
         with:
