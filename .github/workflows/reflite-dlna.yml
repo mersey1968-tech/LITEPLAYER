@@ -1746,7 +1746,7 @@ jobs:
           # once the display cadence is confirmed. Reassert AFR only while waiting.
           once("var requested = false","var requested = false\n                    var lastModeRequest = 0L")
           once("if (!requested) {\n                                    requested = true","if (!requested || (!cinemaGatePassed && now-lastModeRequest >= 3000L && stableSince == 0L)) {\n                                    requested = true\n                                    lastModeRequest = now")
-          once("if (match && activePlayer.isPlaying) {","if (match && activePlayer.playbackState != Player.STATE_IDLE && activePlayer.playbackState != Player.STATE_ENDED) {")
+          once("if (match && activePlayer.playbackState == androidx.media3.common.Player.STATE_READY) {","if (match && activePlayer.playbackState != Player.STATE_IDLE && activePlayer.playbackState != Player.STATE_ENDED) {")
           once("if (now < deadline) h.postDelayed(this, 100L)","if (now < deadline) h.postDelayed(this, 100L)")
           # Avoid letting a stale pending gate survive a user toggle or release.
           once("private var cinemaGatePassed = false","private var cinemaGatePassed = false\n    private var cinemaGateEpoch = 0")
@@ -1797,6 +1797,45 @@ jobs:
           once("        active.seekTo(target)\n        seekTimeLabel.text","        lastRemoteTarget = target\n        active.seekTo(target)\n        showSeekFeedback(target,duration)\n    }\n\n    private fun showSeekFeedback(target: Long, duration: Long?) {\n        seekTimeLabel.text")
           # Cancel uncommitted scrub work when leaving a file. Do not seek old media.
           once("    private fun releasePlayer() {","    private fun releasePlayer() {\n        if (::playerView.isInitialized) playerView.removeCallbacks(commitHeldSeek)\n        heldSeekPlayer = null\n        heldSeekTarget = -1L\n        lastRemoteTarget = -1L\n        lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN")
+          p.write_text(s)
+          PY
+      - name: Preserve reference colour timing and add bounded detail only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          # Reference JPEGs describe the finished grade, not a transfer
+          # function for unrelated material. Preserve source tonal timing;
+          # do not normalize saturation or contrast to scene statistics.
+          for name,base,delta,ready in [
+              ("Temporal720.kt","1.105",".055","G.glUniform1f(readyLocation,if(ready)1f else 0f);draw()"),
+              ("Temporal1080.kt",".22",".02",'G.glUniform1f(G.glGetUniformLocation(reconstruct,"ready"),if(ready)1f else 0f);draw()')
+          ]:
+              p=root/name
+              s=p.read_text()
+              a=s.index("private val present=program(")
+              end=s.index('    """)',a)
+              present=s[a:end]
+              start=present.index("            float Y=dot(rgb,vec3(.2126,.7152,.0722));")
+              stop=present.index("            color=vec4(",start)
+              present=present[:start]+"            float scale=1.;\n"+present[stop:]
+              s=s[:a]+present+s[end:]
+              s=once(s,"uniform sampler2D cur,old,flow,history;uniform float ready;","uniform sampler2D cur,old,flow,history;uniform float ready;uniform float detailExtra;")
+              s=once(s,"lum+"+base+"*detail","lum+("+base+"+"+delta+"*detailExtra)*detail")
+              s=once(s,'private val shiningLocation=G.glGetUniformLocation(present,"enhanced")','private val shiningLocation=G.glGetUniformLocation(present,"enhanced")\n    private val shiningDetailLocation=G.glGetUniformLocation(reconstruct,"detailExtra")')
+              s=once(s,ready,ready.replace(";draw()",';G.glUniform1f(shiningDetailLocation,if(ShiningPresentation.enhanced)1f else 0f);draw()'))
+              p.write_text(s)
+          p=root/"FsrcnnxPipeline.kt"
+          s=p.read_text()
+          s=once(s,"reconstructed*=1.0-uShiningEnhanced*shadowDepth*shadowRange;","")
+          a=s.index("                float tone=dot(reconstructed,vec3(.2126,.7152,.0722));")
+          b=s.index("                outColor=vec4(uHdr>0.5?",a)
+          s=s[:a]+s[b:]
+          s=once(s,"finalY+microBoost*textureMask*edgeMask*toneMask","finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask")
           p.write_text(s)
           PY
       - name: Build Reflite APK
