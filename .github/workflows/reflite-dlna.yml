@@ -2061,24 +2061,92 @@ jobs:
           p.write_text(s)
           print("1080p readiness: independent window mode request, stable mode ID, retry with fps/Hz diagnostic; renderer unchanged.")
           PY
+      - name: Recover missing 1080p source cadence before display negotiation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          start=s.index("val gateEpoch = ++cinemaGateEpoch")
+          end=s.index("h.post(waitForMode)",start)
+          g=s[start:end]
+          def sub(a,b):
+              global g
+              g,n=re.subn(a,lambda _:b,g)
+              assert n==1,(a,n)
+          sub(r'var reportedDelay = false','var reportedDelay = false\n                    var nativeRebound = false')
+          sub(r'val fps = resolvedScalerFormat\(\)\?\.frameRate\?\.takeIf \{ it > 0f && it\.isFinite\(\) \}\s*\?: videoFps\.takeIf \{ it > 0f && it\.isFinite\(\) \}', '''val trackRate = activePlayer.currentTracks.groups
+                                .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                                ?.let { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+                                    ?.let { group.getTrackFormat(it).frameRate } }
+                            val fps = resolvedScalerFormat()?.frameRate?.takeIf { it > 0f && it.isFinite() }
+                                ?: trackRate?.takeIf { it > 0f && it.isFinite() }
+                                ?: videoFps.takeIf { it > 0f && it.isFinite() }''')
+          sub(r'if \(fps != null && hz != null\) \{','''if (fps == null && !nativeRebound && scalerView == null) {
+                                // Track metadata can be available before a native decoder
+                                // target is valid. Restore it once to allow real PTS sampling.
+                                val native = playerView.videoSurfaceView as? android.view.SurfaceView
+                                if (native != null && native.holder.surface.isValid) {
+                                    nativeRebound = true
+                                    activePlayer.setVideoSurfaceView(native)
+                                    android.util.Log.i("Reflite AFR","Native surface restored for source cadence discovery")
+                                }
+                            }
+                            if (fps != null && hz != null) {
+                                if (videoFps <= 0f) videoFps = fps''')
+          sub(r'" fps, actual " \+ \(hz \?: 0f\) \+ " Hz, requested " \+ requestedHz \+ " Hz"', '''" fps, actual " + (hz ?: 0f) + " Hz, requested " + requestedHz + " Hz" +
+                                    "; state " + activePlayer.playbackState + "; play " + activePlayer.playWhenReady +
+                                    "; error " + (activePlayer.playerError?.errorCodeName ?: "none")''')
+          s=s[:start]+g+s[end:]
+          # The old fallback marked estimation complete even with an invalid span,
+          # and audio/subtitle track changes reset an already estimated rate.
+          pat=r'videoFps = format\?\.frameRate\?\.takeIf \{ it > 0f \} \?: 0f\s*estimateDone = videoFps > 0f\s*synchronized\(frameTimes\) \{ frameTimes\.clear\(\) \}'
+          replacement='''val declaredRate = format?.frameRate?.takeIf { it > 0f && it.isFinite() }
+                      if (declaredRate != null) {
+                          videoFps = declaredRate
+                          estimateDone = true
+                          synchronized(frameTimes) { frameTimes.clear() }
+                      } else if (videoFps <= 0f) {
+                          estimateDone = false
+                      }'''
+          s,n=re.subn(pat,lambda _:replacement,s)
+          assert n==1,("track FPS reset",n)
+          # Per-player state is still reset on release. Clear the sampler as well
+          # so no timestamps can cross media boundaries.
+          pat=r'(playerView\.player = null\s*videoFps = 0f)'
+          s,n=re.subn(pat,lambda m:m.group(1)+'\n        estimateDone = false\n        synchronized(frameTimes) { frameTimes.clear() }',s)
+          assert n==1,("release FPS reset",n)
+          # An invalid first timestamp window must not permanently disable discovery.
+          pat=r'(frameTimes\.clear\(\)\s*)estimateDone = true(\s*\})'
+          # Restrict replacement to the metadata callback to avoid changing declared-rate path.
+          a=s.index("private val frameListener = VideoFrameMetadataListener")
+          b=s.index("private val listener = object",a)
+          sample=s[a:b]
+          sample,n=re.subn(pat,lambda m:m.group(1)+'estimateDone = fps > 0f && fps.isFinite()'+m.group(2),sample)
+          assert n==1,("metadata sample completion",n)
+          s=s[:a]+sample+s[b:]
+          p.write_text(s)
+          print("Cadence discovery: selected track fallback, native decoder surface recovery, persistent measured FPS, retry invalid sample windows; no assumed FPS.")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V10.1.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V10.2.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Calibrated-V10.1.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V10.1.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V10.1.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-Calibrated-V10.2.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V10.2.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V10.2.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-Calibrated-V10.1-APK
-          path: dist/Shining-Calibrated-V10.1.apk
+          name: Shining-Calibrated-V10.2-APK
+          path: dist/Shining-Calibrated-V10.2.apk
