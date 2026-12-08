@@ -1842,7 +1842,7 @@ jobs:
               s=p.read_text()
               old="float gain=203.+397.*knee*knee;"
               assert s.count(old)==1,(name,s.count(old))
-              s=s.replace(old,"float gain=203.+397.*(1.-"+uniform+")*knee*knee;")
+              s=s.replace(old,"float gain=203.+397.*(1.-.65*"+uniform+")*knee*knee;")
               p.write_text(s)
           PY
       - name: Protect reference near-black reconstruction
@@ -1875,7 +1875,7 @@ jobs:
                   float t=clamp({y},0.,1.);
                   float spread=max(max({v}.r,{v}.g),{v}.b)-min(min({v}.r,{v}.g),{v}.b);
                   float strength=.10*(1.-smoothstep(.18,.65,spread));
-                  float target=clamp(t+strength*t*(1.-t)*(2.*t-1.)*smoothstep(.015,.10,t),0.,1.);
+                  float target=clamp(t+strength*t*(1.-t)*(2.*t-1.)*smoothstep(.015,.10,t)-.035*t*smoothstep(.005,.025,t)*(1.-smoothstep(.035,.20,t))+.06*(1.-t)*smoothstep(.72,.96,t),0.,1.);
                   vec3 c={v}-vec3(t);
                   float sat=1.+.04*(1.-smoothstep(.12,.48,spread))*smoothstep(.04,.18,t)*(1.-smoothstep(.75,.98,t));
                   float hi=max(max(c.r,c.g),c.b);
@@ -1892,18 +1892,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/shining.rem2.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/shining.rem3.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/shining.rem2.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/shining.rem2.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/shining.rem2.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/shining.rem3.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/shining.rem3.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/shining.rem3.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-rem-APK
-          path: dist/shining.rem2.apk
+          name: Shining-rem3-APK
+          path: dist/shining.rem3.apk
