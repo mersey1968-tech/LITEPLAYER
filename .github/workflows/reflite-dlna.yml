@@ -2186,20 +2186,21 @@ jobs:
                       prev=DoubleArray(0)
                       var sceneFrames=0; val before=sum; val beforeCount=count
                       runOnUiThread { report.text="Analysing position "+(scene+1)+" / 20" }
-                      val deadline=android.os.SystemClock.elapsedRealtime()+30000
+                      val deadline=android.os.SystemClock.elapsedRealtime()+10000
                       var packets=0
-                      while(frames<120 && android.os.SystemClock.elapsedRealtime()<deadline) {
+                      while(sceneFrames<1 && packets<96 && android.os.SystemClock.elapsedRealtime()<deadline) {
                           buf.clear()
                           val n=ex.readSampleData(buf,0)
                           packets++
                           if(packets%10==0) { val msg="Position "+(scene+1)+" / 20; packets "+packets+"; accepted "+sceneFrames; runOnUiThread { report.text=msg } }
                           if(n<0) break
-                          val packet=ByteArray(n); buf.position(0); buf.get(packet); ex.advance()
-                          val a=nativeFrame(handle,packet) ?: continue
+                          val packet=ByteArray(n); buf.position(0); buf.get(packet)
+                          val a=nativeFrame(handle,packet)
+                          if(a==null) { ex.advance(); continue }
                           if(a.size<4) return "FFmpeg output not verified as native 10-bit BT2020 PQ"
                           if(a[2]!=1 && a[2]!=2) return "Unknown decoded signal range"
                           val cols=a[0]; val grid=DoubleArray((a.size-4)/3)
-                          if((grid.indices.count { a[4+it*3] <= if(a[2]==1) 80 else 16 }).toDouble()/grid.size>.95) continue
+                          if((grid.indices.count { a[4+it*3] <= if(a[2]==1) 80 else 16 }).toDouble()/grid.size>.95) { ex.advance(); continue }
                           for(k in grid.indices) {
                               val i=4+k*3
                               val y=if(a[2]==1) (a[i]-64)/876.0 else a[i]/1023.0
@@ -2228,8 +2229,8 @@ jobs:
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
-                          "\\nSaturation: "+f(chroma/count)+" Temporal variation: "+f(temporal/maxOf(1L,tp))+
-                          "\\nTemporal variation includes motion; no physical EOTF measurement."
+                          "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
+                          "\\nSingle-frame sampling; no physical EOTF measurement."
                   } finally { if(handle!=0L) nativeClose(handle); ex.release() }
               }
           }
