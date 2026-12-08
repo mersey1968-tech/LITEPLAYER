@@ -1841,7 +1841,7 @@ jobs:
               s=p.read_text()
               old="float gain=203.+397.*knee*knee;"
               assert s.count(old)==1,(name,s.count(old))
-              s=s.replace(old,"float gain=203.+397.*"+uniform+"*knee*knee;")
+              s=s.replace(old,"float gain=203.+397.*(1.-"+uniform+")*knee*knee;")
               p.write_text(s)
           PY
       - name: Protect reference near-black reconstruction
@@ -1854,10 +1854,10 @@ jobs:
               s=p.read_text()
               old="vec3 rgb=clamp(c+vec3(result-lum),0.,1.);"
               assert s.count(old)==1,(name,s.count(old))
-              # In source-faithful mode prevent reconstructed luma from
+              # In Enhanced mode prevent reconstructed luma from
               # undershooting the local envelope in near-black regions.
-              # Enhanced mode retains the original result exactly.
-              s=s.replace(old,"if(detailExtra<.5 && lum<.08) result=max(result,mix(lo,result,smoothstep(.02,.08,lum)));\n            "+old)
+              # Source faithful retains the original reconstruction.
+              s=s.replace(old,"if(detailExtra>.5 && lum<.08) result=max(result,mix(lo,result,smoothstep(.02,.08,lum)));\n            "+old)
               p.write_text(s)
           PY
       - name: Build Reflite APK
