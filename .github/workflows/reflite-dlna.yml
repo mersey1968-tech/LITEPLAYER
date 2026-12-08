@@ -2176,7 +2176,7 @@ jobs:
               if(st->start_time!=AV_NOPTS_VALUE) ts+=st->start_time;
               if(av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD)<0) return 0;
               avcodec_flush_buffers(in->dec);
-              AVPacket *p=av_packet_alloc(); AVFrame *f=av_frame_alloc(); jintArray result=0;
+              AVPacket *p=av_packet_alloc(); AVFrame *f=av_frame_alloc(); jintArray result=0; AVFrame *first=0; jint *saved=0; int savedk=0; int64_t firstus=0;
               if(!p||!f) goto done2;
               for(int n=0;n<512;n++){
                   if(av_read_frame(in->fmt,p)<0) break;
@@ -2190,9 +2190,25 @@ jobs:
                       int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
                       if(us<target-15000000 || us>target+15000000) continue;
                       if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags || f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) continue;
+                      if(first){
+                          if(us<=firstus || us-firstus>100000 || f->width!=first->width || f->height!=first->height) goto done2;
+                          double ss=0; int64_t nn=0, eligible=0;
+                          for(int y=4;y<f->height-4;y+=4)for(int x=4;x<f->width-4;x+=4){
+                              uint16_t *a0=(uint16_t*)(first->data[0]+y*first->linesize[0]), *a1=(uint16_t*)(f->data[0]+y*f->linesize[0]);
+                              int m0=0,m1=0,lo=1024,hi=0;
+                              for(int j=-2;j<=2;j++)for(int k=-2;k<=2;k++){
+                                  int v=((uint16_t*)(first->data[0]+(y+j)*first->linesize[0]))[x+k];
+                                  int w=((uint16_t*)(f->data[0]+(y+j)*f->linesize[0]))[x+k];
+                                  m0+=v;m1+=w;if(v<lo)lo=v;if(v>hi)hi=v;
+                              }
+                              eligible++;
+                              if(hi-lo<=24 && abs(m0-m1)<=50){double d=a1[x]-a0[x]-(m1-m0)/25.0;ss+=d*d;nn++;}
+                          }
+                          saved[10]=nn?1000*sqrt(ss/(2*nn)):0;saved[11]=eligible?1000.0*nn/eligible:0;saved[12]=(us-firstus)/1000;goto done2;
+                      }
                       int top=0,bottom=f->height;
                       int cols=(f->width+3)/4,rows=(bottom-top+3)/4;
-                      jint *a=av_malloc_array(10+3*cols*rows,sizeof(jint)); if(!a) goto done2;
+                      jint *a=av_malloc_array(23+3*cols*rows,sizeof(jint)); if(!a) goto done2;
                       a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=us/1000000;
                       double d1=0,d2=0,d4=0,lap=0,flat=0; int64_t npx=0,nflat=0;
                       for(int y=4;y<f->height-4;y++) {
@@ -2208,16 +2224,39 @@ jobs:
                       }
                       a[4]=npx?1000*sqrt(d1/npx):0;a[5]=npx?1000*sqrt(d2/npx):0;a[6]=npx?1000*sqrt(d4/npx):0;
                       a[7]=npx?1000*sqrt(lap/npx):0;a[8]=nflat?1000*sqrt(flat/nflat):0;a[9]=npx?1000.0*nflat/npx:0;
-                      int k=10;
+                      for(int z=10;z<23;z++)a[z]=0;
+                      for(int scale=2;scale<=3;scale++){
+                          int w=f->width/scale,h=f->height/scale;
+                          float *low=av_malloc_array(w*h,sizeof(float));if(!low)continue;
+                          for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                              double v=0;for(int j=0;j<scale;j++)for(int k=0;k<scale;k++)v+=((uint16_t*)(f->data[0]+(y*scale+j)*f->linesize[0]))[x*scale+k];
+                              low[y*w+x]=v/(scale*scale);
+                          }
+                          double e0=0,e1=0,over=0,edge0=0,edge1=0;int64_t n=0;
+                          for(int y=scale*2;y<f->height-scale*2;y+=4)for(int x=scale*2;x<f->width-scale*2;x+=4){
+                              double u=(x+.5)/scale-.5,v=(y+.5)/scale-.5;int ix=(int)u,iy=(int)v;double fx=u-ix,fy=v-iy;
+                              double p0=low[iy*w+ix],p1=low[iy*w+ix+1],p2=low[(iy+1)*w+ix],p3=low[(iy+1)*w+ix+1];
+                              double base=(1-fy)*((1-fx)*p0+fx*p1)+fy*((1-fx)*p2+fx*p3);
+                              double center=low[iy*w+ix],lap=4*center-low[iy*w+ix-1]-low[iy*w+ix+1]-low[(iy-1)*w+ix]-low[(iy+1)*w+ix];
+                              double raw=base+.08*lap,lo=fmin(fmin(p0,p1),fmin(p2,p3)),hi=fmax(fmax(p0,p1),fmax(p2,p3));
+                              double enhanced=fmin(hi,fmax(lo,raw));double ref=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
+                              e0+=(base-ref)*(base-ref);e1+=(enhanced-ref)*(enhanced-ref);over+=fabs(raw-enhanced);n++;
+                              edge0+=fabs(base-ref);edge1+=fabs(enhanced-ref);
+                          }
+                          int off=13+(scale-2)*5;
+                          if(n){a[off]=1000*sqrt(e0/n);a[off+1]=1000*sqrt(e1/n);a[off+2]=1000*over/n;a[off+3]=1000*edge0/n;a[off+4]=1000*edge1/n;}
+                          av_free(low);
+                      }
+                      int k=23;
                       for(int y=top;y<bottom;y+=4)for(int x=0;x<f->width;x+=4){
                           a[k++]=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
                           a[k++]=((uint16_t*)(f->data[1]+y/2*f->linesize[1]))[x/2];
                           a[k++]=((uint16_t*)(f->data[2]+y/2*f->linesize[2]))[x/2];
                       }
-                      result=(*e)->NewIntArray(e,k); if(result)(*e)->SetIntArrayRegion(e,result,0,k,a);av_free(a);goto done2;
+                      saved=a;savedk=k;firstus=us;first=av_frame_clone(f);if(!first)goto done2;
                   }
               }
-          done2: av_packet_free(&p);av_frame_free(&f);return result;
+          done2: if(saved){result=(*e)->NewIntArray(e,savedk);if(result)(*e)->SetIntArrayRegion(e,result,0,savedk,saved);av_free(saved);}av_frame_free(&first); av_packet_free(&p);av_frame_free(&f);return result;
           }
           JNIEXPORT void JNICALL Java_com_example_liteplayer_HdrAnalyser_closeInput(JNIEnv *e,jobject self,jlong ptr){
               Input *in=(Input*)(intptr_t)ptr;avcodec_free_context(&in->dec);avformat_close_input(&in->fmt);av_free(in);
@@ -2273,7 +2312,7 @@ jobs:
                       val duration=inputDuration(handle)
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
-                      val spatial=DoubleArray(6)
+                      val spatial=DoubleArray(6); val extra=DoubleArray(13); var temporalScenes=0
                       val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
@@ -2285,11 +2324,13 @@ jobs:
                       seekLog.add((target/1000000).toString()+":"+a[3])
                       if(a[2]!=1 && a[2]!=2) continue
                       for(q in 0 until 6) spatial[q]+=a[q+4]/1000.0
-                      val cols=a[0]; val grid=DoubleArray((a.size-10)/3)
+                      for(q in 3 until 13) extra[q]+=a[q+10]/1000.0
+                      if(a[12]>0){temporalScenes++;extra[0]+=a[10]/1000.0;extra[1]+=a[11]/1000.0;extra[2]+=a[12]}
+                      val cols=a[0]; val grid=DoubleArray((a.size-23)/3)
                       val before=sum; val beforeCount=count
                       prev=DoubleArray(0)
                           for(k in grid.indices) {
-                              val i=10+k*3
+                              val i=23+k*3
                               val y=if(a[2]==1) (a[i]-64)/876.0 else a[i]/1023.0
                               val cb=(a[i+1]-512)/(if(a[2]==1) 896.0 else 1023.0)
                               val cr=(a[i+2]-512)/(if(a[2]==1) 896.0 else 1023.0)
@@ -2315,7 +2356,7 @@ jobs:
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
-                          "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
+                          "\\nSaturation: "+f(chroma/count)+"\\nTemporal flat residual code RMS / coverage / interval ms ("+temporalScenes+" pairs): "+(0..2).joinToString(" / "){f(extra[it]/maxOf(1,temporalScenes))}+"\\n1080p PQ-Y proxy RMSE base/enhanced, clamp excess, MAE base/enhanced: "+(3..7).joinToString(" / "){f(extra[it]/scenes)}+"\\n720p PQ-Y proxy same metrics: "+(8..12).joinToString(" / "){f(extra[it]/scenes)}+
                           "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nPQ CPU round-trip (target nits:10-bit limited code:decoded nits): "+pqReport+"\\nFull-frame sampling; GPU/HDMI and physical EOTF unverified."
                   } finally { closeInput(handle) }
               }
