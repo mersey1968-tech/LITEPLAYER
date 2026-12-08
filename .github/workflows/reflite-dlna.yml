@@ -2109,6 +2109,7 @@ jobs:
                   c->extradata_size=n;
               }
               c->thread_count=2;
+              c->err_recognition=AV_EF_EXPLODE;
               if(avcodec_open2(c,codec,0)<0){avcodec_free_context(&c);return 0;}
               return (jlong)(intptr_t)c;
           }
@@ -2122,6 +2123,7 @@ jobs:
               (*e)->GetByteArrayRegion(e,bytes,0,n,(jbyte*)p->data);
               if(avcodec_send_packet(c,p)<0) goto done;
               if(avcodec_receive_frame(c,f)<0) goto done;
+              if((f->flags & AV_FRAME_FLAG_CORRUPT) || f->decode_error_flags) goto done;
               if(f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) {
                   jint v=-1; result=(*e)->NewIntArray(e,1); (*e)->SetIntArrayRegion(e,result,0,1,&v); goto done;
               }
@@ -2174,7 +2176,7 @@ jobs:
                       val duration=if(fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
-                      val sceneMeans=ArrayList<Double>()
+                      val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
                       if(handle!=0L) nativeClose(handle)
@@ -2184,7 +2186,7 @@ jobs:
                       ex.seekTo((duration*(.04+.92*scene/19.0)).toLong(),MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                       runOnUiThread { report.text="Seek returned; decoding position "+(scene+1)+" / 20" }
                       prev=DoubleArray(0)
-                      var sceneFrames=0; val before=sum; val beforeCount=count
+                      var sceneFrames=0; var decoded=0; val before=sum; val beforeCount=count
                       runOnUiThread { report.text="Analysing position "+(scene+1)+" / 20" }
                       val deadline=android.os.SystemClock.elapsedRealtime()+10000
                       var packets=0
@@ -2195,11 +2197,14 @@ jobs:
                           if(packets%10==0) { val msg="Position "+(scene+1)+" / 20; packets "+packets+"; accepted "+sceneFrames; runOnUiThread { report.text=msg } }
                           if(n<0) break
                           val packet=ByteArray(n); buf.position(0); buf.get(packet)
+                          val sampleTime=ex.sampleTime
                           val a=nativeFrame(handle,packet)
                           if(a==null) { ex.advance(); continue }
                           if(a.size<4) return "FFmpeg output not verified as native 10-bit BT2020 PQ"
                           if(a[2]!=1 && a[2]!=2) return "Unknown decoded signal range"
+                          decoded++
                           val cols=a[0]; val grid=DoubleArray((a.size-4)/3)
+                          if(decoded<3 || grid.indices.none { kotlin.math.abs(a[5+it*3]-512)>3 || kotlin.math.abs(a[6+it*3]-512)>3 }) { ex.advance(); continue }
                           if((grid.indices.count { a[4+it*3] <= if(a[2]==1) 80 else 16 }).toDouble()/grid.size>.95) { ex.advance(); continue }
                           for(k in grid.indices) {
                               val i=4+k*3
@@ -2218,14 +2223,14 @@ jobs:
                               if(k>=cols){val d=kotlin.math.abs(l-grid[k-cols]);edge+=d;local+=d/(l+grid[k-cols]+.01);pairs++}
                               if(k<prev.size){temporal+=kotlin.math.abs(l-prev[k]);tp++}
                           }
-                          prev=grid;frames++;sceneFrames++
+                          prev=grid;frames++;sceneFrames++;packetTimes.add(sampleTime/1000000)
                       }
                       if(count>beforeCount){scenes++;sceneMeans.add((sum-before)/(count-beforeCount))}
                       }
                       if(count==0L) return "No decoded frames"
                       fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/100.0)-1};return 0.0}
                       fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
-                      return "Positions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
+                      return "Positions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nAccepted input packet times (seconds): "+packetTimes.joinToString(" / ")+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
