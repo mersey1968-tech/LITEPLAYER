@@ -2260,6 +2260,16 @@ jobs:
                       fun pq(v:Double):Double { val p=v.coerceIn(0.0,1.0).pow(1.0/78.84375); return 10000.0*(maxOf(p-.8359375,0.0)/(18.8515625-18.6875*p)).pow(1.0/.1593017578125) }
                       val lut=DoubleArray(16385){pq(it/16384.0)}
                       fun fastPq(v:Double):Double { val x=v.coerceIn(0.0,1.0)*16384; val i=x.toInt(); return if(i==16384) lut[i] else lut[i]+(lut[i+1]-lut[i])*(x-i) }
+                      val levels=doubleArrayOf(.01,.1,1.0,5.0,10.0,25.0,50.0,100.0,203.0,400.0,600.0,1000.0)
+                      fun encodePQ(n:Double):Double {
+                          val p=(n/10000.0).pow(.1593017578125)
+                          return ((.8359375+18.8515625*p)/(1+18.6875*p)).pow(78.84375)
+                      }
+                      val pqReport=levels.joinToString(" / "){n ->
+                          val code=kotlin.math.round(64+876*encodePQ(n)).toInt()
+                          val decoded=pq((code-64)/876.0)
+                          String.format(java.util.Locale.US,"%g:%d:%.4f",n,code,decoded)
+                      }
                       val duration=inputDuration(handle)
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
@@ -2306,7 +2316,7 @@ jobs:
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
                           "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
-                          "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nFull-frame 4-pixel luminance sampling; no physical EOTF measurement."
+                          "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nPQ CPU round-trip (target nits:10-bit limited code:decoded nits): "+pqReport+"\\nFull-frame sampling; GPU/HDMI and physical EOTF unverified."
                   } finally { closeInput(handle) }
               }
           }
