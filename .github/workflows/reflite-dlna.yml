@@ -683,6 +683,8 @@ jobs:
           #include <EGL/egl.h>
           #include <EGL/eglext.h>
           #include <stdint.h>
+          #include <math.h>
+          #include <stdlib.h>
           typedef EGLBoolean (*next_fn)(EGLDisplay,EGLSurface,uint64_t*);
           typedef EGLBoolean (*time_fn)(EGLDisplay,EGLSurface,uint64_t,EGLint,const EGLint*,int64_t*);
           typedef EGLBoolean (*support_fn)(EGLDisplay,EGLSurface,EGLint);
@@ -2190,9 +2192,23 @@ jobs:
                       if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags || f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) continue;
                       int top=0,bottom=f->height;
                       int cols=(f->width+3)/4,rows=(bottom-top+3)/4;
-                      jint *a=av_malloc_array(4+3*cols*rows,sizeof(jint)); if(!a) goto done2;
+                      jint *a=av_malloc_array(10+3*cols*rows,sizeof(jint)); if(!a) goto done2;
                       a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=us/1000000;
-                      int k=4;
+                      double d1=0,d2=0,d4=0,lap=0,flat=0; int64_t npx=0,nflat=0;
+                      for(int y=4;y<f->height-4;y++) {
+                          uint16_t *row=(uint16_t*)(f->data[0]+y*f->linesize[0]);
+                          uint16_t *up=(uint16_t*)(f->data[0]+(y-1)*f->linesize[0]);
+                          uint16_t *dn=(uint16_t*)(f->data[0]+(y+1)*f->linesize[0]);
+                          for(int x=4;x<f->width-4;x++){
+                              double v=row[x], a1=row[x+1]-v,a2=row[x+2]-v,a4=row[x+4]-v;
+                              d1+=a1*a1;d2+=a2*a2;d4+=a4*a4;
+                              double l=4*v-row[x-1]-row[x+1]-up[x]-dn[x];lap+=l*l;npx++;
+                              if(abs((int)row[x-4]-(int)row[x+4])<=4 && abs((int)up[x]-(int)dn[x])<=4){flat+=l*l;nflat++;}
+                          }
+                      }
+                      a[4]=npx?1000*sqrt(d1/npx):0;a[5]=npx?1000*sqrt(d2/npx):0;a[6]=npx?1000*sqrt(d4/npx):0;
+                      a[7]=npx?1000*sqrt(lap/npx):0;a[8]=nflat?1000*sqrt(flat/nflat):0;a[9]=npx?1000.0*nflat/npx:0;
+                      int k=10;
                       for(int y=top;y<bottom;y+=4)for(int x=0;x<f->width;x+=4){
                           a[k++]=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
                           a[k++]=((uint16_t*)(f->data[1]+y/2*f->linesize[1]))[x/2];
@@ -2247,6 +2263,7 @@ jobs:
                       val duration=inputDuration(handle)
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
+                      val spatial=DoubleArray(6)
                       val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
@@ -2257,11 +2274,12 @@ jobs:
                       val sampleTime=a[3].toLong()*1000000
                       seekLog.add((target/1000000).toString()+":"+a[3])
                       if(a[2]!=1 && a[2]!=2) continue
-                      val cols=a[0]; val grid=DoubleArray((a.size-4)/3)
+                      for(q in 0 until 6) spatial[q]+=a[q+4]/1000.0
+                      val cols=a[0]; val grid=DoubleArray((a.size-10)/3)
                       val before=sum; val beforeCount=count
                       prev=DoubleArray(0)
                           for(k in grid.indices) {
-                              val i=4+k*3
+                              val i=10+k*3
                               val y=if(a[2]==1) (a[i]-64)/876.0 else a[i]/1023.0
                               val cb=(a[i+1]-512)/(if(a[2]==1) 896.0 else 1023.0)
                               val cr=(a[i+2]-512)/(if(a[2]==1) 896.0 else 1023.0)
@@ -2288,7 +2306,7 @@ jobs:
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
                           "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
-                          "\\nFull-frame 4-pixel sampling; no physical EOTF measurement."
+                          "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nFull-frame 4-pixel luminance sampling; no physical EOTF measurement."
                   } finally { closeInput(handle) }
               }
           }
