@@ -1895,7 +1895,25 @@ jobs:
           m=Path("proj/app/src/main/AndroidManifest.xml")
           s=m.read_text()
           s=s.replace("</application>",'<activity android:name="com.example.liteplayer.HdrAnalyser" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter></activity></application>')
-          m.write_text(s)
+          import xml.etree.ElementTree as ET
+          ns="{http://schemas.android.com/apk/res/android}"
+          ET.register_namespace("android","http://schemas.android.com/apk/res/android")
+          root=ET.fromstring(s)
+          app=root.find("application")
+          app.set(ns+"label","HDR Analyser")
+          for activity in list(app):
+              if activity.tag not in ("activity","activity-alias"): continue
+              for filt in list(activity.findall("intent-filter")):
+                  if any(a.get(ns+"name")=="android.intent.action.MAIN" for a in filt.findall("action")):
+                      activity.remove(filt)
+              if activity.get(ns+"name")=="com.example.liteplayer.HdrAnalyser":
+                  filt=ET.SubElement(activity,"intent-filter")
+                  ET.SubElement(filt,"action",{ns+"name":"android.intent.action.MAIN"})
+                  ET.SubElement(filt,"category",{ns+"name":"android.intent.category.LEANBACK_LAUNCHER"})
+                  filt=ET.SubElement(activity,"intent-filter")
+                  ET.SubElement(filt,"action",{ns+"name":"android.intent.action.MAIN"})
+                  ET.SubElement(filt,"category",{ns+"name":"android.intent.category.LAUNCHER"})
+          m.write_text(ET.tostring(root,encoding="unicode"))
           PY
           cat > proj/app/src/main/java/com/example/liteplayer/HdrAnalyser.kt <<'KOTLIN'
           package com.example.liteplayer
