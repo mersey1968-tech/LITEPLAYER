@@ -2188,11 +2188,25 @@ jobs:
                       int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
                       if(us<target-15000000 || us>target+15000000) continue;
                       if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags || f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) continue;
-                      int cols=(f->width+7)/8,rows=(f->height+7)/8;
+                      int top=0,bottom=f->height;
+                      int black=f->color_range==AVCOL_RANGE_JPEG?0:64;
+                      for(int side=0;side<2;side++){
+                          int crop=0;
+                          for(int yy=0;yy<f->height/4;yy++){
+                              int y=side?f->height-1-yy:yy, bright=0,total=0;
+                              uint16_t *row=(uint16_t*)(f->data[0]+y*f->linesize[0]);
+                              for(int x=0;x<f->width;x+=8){bright+=row[x]>black+3;total++;}
+                              if(bright*100>total)break;
+                              crop++;
+                          }
+                          if(side)bottom-=crop;else top+=crop;
+                      }
+                      if(top<8 || f->height-bottom<8 || abs(top-(f->height-bottom))>16){top=0;bottom=f->height;}
+                      int cols=(f->width+3)/4,rows=(bottom-top+3)/4;
                       jint *a=av_malloc_array(4+3*cols*rows,sizeof(jint)); if(!a) goto done2;
                       a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=us/1000000;
                       int k=4;
-                      for(int y=0;y<f->height;y+=8)for(int x=0;x<f->width;x+=8){
+                      for(int y=top;y<bottom;y+=4)for(int x=0;x<f->width;x+=4){
                           a[k++]=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
                           a[k++]=((uint16_t*)(f->data[1]+y/2*f->linesize[1]))[x/2];
                           a[k++]=((uint16_t*)(f->data[2]+y/2*f->linesize[2]))[x/2];
@@ -2236,7 +2250,7 @@ jobs:
                   val handle=openInput(uri.toString(),headers.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"})
                   if(handle==0L) return "Native HTTP open failed"
                   try {
-                      val hist=LongArray(1001)
+                      val hist=LongArray(10001)
                       var count=0L; var frames=0; var sum=0.0; var sq=0.0; var chroma=0.0
                       var edge=0.0; var local=0.0; var pairs=0L; var temporal=0.0; var tp=0L
                       var prev=DoubleArray(0)
@@ -2271,7 +2285,7 @@ jobs:
                               chroma+=sat
                               val band=if(l<1) 0 else if(l<10) 1 else if(l<100) 2 else 3
                               satBins[band]+=sat; satCounts[band]++
-                              hist[(100*kotlin.math.log10(1+l)).toInt().coerceIn(0,1000)]++
+                              hist[(1000*kotlin.math.log10(1+l)).toInt().coerceIn(0,10000)]++
                               if(k%cols!=0){val d=kotlin.math.abs(l-grid[k-1]);edge+=d;local+=d/(l+grid[k-1]+.01);pairs++}
                               if(k>=cols){val d=kotlin.math.abs(l-grid[k-cols]);edge+=d;local+=d/(l+grid[k-cols]+.01);pairs++}
                               if(k<prev.size){temporal+=kotlin.math.abs(l-prev[k]);tp++}
@@ -2280,14 +2294,14 @@ jobs:
                       if(count>beforeCount){scenes++;sceneMeans.add((sum-before)/(count-beforeCount))}
                       }
                       if(count==0L) return "No valid seek positions. Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")
-                      fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/100.0)-1};return 0.0}
+                      fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/1000.0)-1};return 0.0}
                       fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
                       return "Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")+"\\nPositions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nDecoded frame times (seconds): "+packetTimes.joinToString(" / ")+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
                           "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
-                          "\\nSingle-frame sampling; no physical EOTF measurement."
+                          "\\nSymmetric black-bar exclusion; 4-pixel sampling; no physical EOTF measurement."
                   } finally { closeInput(handle) }
               }
           }
