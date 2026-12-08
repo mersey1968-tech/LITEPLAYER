@@ -2081,7 +2081,17 @@ jobs:
           tar -xf /tmp/ffmpeg.tar.xz -C /tmp
           cd /tmp/ffmpeg-7.1.2
           bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          ./configure --target-os=android --arch=aarch64 --enable-cross-compile --cc="$bin/aarch64-linux-android23-clang" --ar="$bin/llvm-ar" --ranlib="$bin/llvm-ranlib" --nm="$bin/llvm-nm" --strip="$bin/llvm-strip" --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --enable-network --disable-everything --enable-demuxer=matroska,mov,mpegts --enable-protocol=http,tcp,file --enable-decoder=hevc --enable-parser=hevc --enable-pic --disable-shared --enable-static
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
+          export PATH="$bin:$PATH"
+          curl -fL https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz -o /tmp/openssl.tar.gz
+          tar -xf /tmp/openssl.tar.gz -C /tmp
+          cd /tmp/openssl-3.5.4
+          ./Configure android-arm64 -D__ANDROID_API__=23 no-shared no-tests --prefix=/tmp/ssl-android
+          make -j4
+          make install_sw
+          cd /tmp/ffmpeg-7.1.2
+          export PKG_CONFIG_LIBDIR=/tmp/ssl-android/lib/pkgconfig:/tmp/ssl-android/lib64/pkgconfig
+          ./configure --enable-openssl --pkg-config-flags=--static --target-os=android --arch=aarch64 --enable-cross-compile --cc="$bin/aarch64-linux-android23-clang" --ar="$bin/llvm-ar" --ranlib="$bin/llvm-ranlib" --nm="$bin/llvm-nm" --strip="$bin/llvm-strip" --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --enable-network --disable-everything --enable-demuxer=matroska,mov,mpegts --enable-protocol=http,https,tls,tcp,file --enable-decoder=hevc --enable-parser=hevc --enable-pic --disable-shared --enable-static
           make -j4
           cat > /tmp/hdrdecode.c <<'C'
           #include <jni.h>
@@ -2140,7 +2150,7 @@ jobs:
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_openInput(JNIEnv *e,jobject self,jstring url,jstring headers) {
               const char *u=(*e)->GetStringUTFChars(e,url,0), *h=(*e)->GetStringUTFChars(e,headers,0);
               Input *in=av_mallocz(sizeof(*in)); AVDictionary *opts=0;
-              av_dict_set(&opts,"headers",h,0); av_dict_set(&opts,"rw_timeout","10000000",0);
+              av_dict_set(&opts,"headers",h,0); av_dict_set(&opts,"tls_verify","1",0); av_dict_set(&opts,"ca_file","/data/user/0/com.example.reflite.hdranalyser/files/hdr-ca.pem",0); av_dict_set(&opts,"rw_timeout","10000000",0);
               int ret=avformat_open_input(&in->fmt,u,0,&opts);
               av_dict_free(&opts); (*e)->ReleaseStringUTFChars(e,url,u); (*e)->ReleaseStringUTFChars(e,headers,h);
               if(ret<0 || avformat_find_stream_info(in->fmt,0)<0) goto fail;
@@ -2196,7 +2206,7 @@ jobs:
               Input *in=(Input*)(intptr_t)ptr;avcodec_free_context(&in->dec);avformat_close_input(&in->fmt);av_free(in);
           }
           C
-          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -I. /tmp/hdrdecode.c libavformat/libavformat.a libavcodec/libavcodec.a libavutil/libavutil.a -lm -lz -ldl -llog -o "$GITHUB_WORKSPACE/proj/app/src/main/jniLibs/arm64-v8a/libhdrdecode.so"
+          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -I. /tmp/hdrdecode.c libavformat/libavformat.a libavcodec/libavcodec.a libavutil/libavutil.a $(find /tmp/ssl-android -name libssl.a | head -1) $(find /tmp/ssl-android -name libcrypto.a | head -1) -lm -lz -ldl -llog -o "$GITHUB_WORKSPACE/proj/app/src/main/jniLibs/arm64-v8a/libhdrdecode.so"
           cd "$GITHUB_WORKSPACE"
           python3 - <<'PY'
           from pathlib import Path
@@ -2212,7 +2222,16 @@ jobs:
 
               private fun analyse(uri:android.net.Uri, headers:Map<String,String>):String {
                   System.loadLibrary("hdrdecode")
-                  if(uri.scheme!="http") return "Native test currently supports HTTP only"
+                  if(uri.scheme!="http" && uri.scheme!="https") return "Unsupported URL scheme: "+uri.scheme
+                  if(uri.scheme=="https") {
+                      val ca=java.io.File(filesDir,"hdr-ca.pem")
+                      ca.outputStream().use { out ->
+                          java.io.File("/system/etc/security/cacerts").listFiles()?.filter { it.isFile }?.forEach { f ->
+                              f.inputStream().use { it.copyTo(out) }; out.write(10)
+                          }
+                      }
+                      if(ca.length()==0L) return "Android CA certificates unavailable"
+                  }
                   runOnUiThread { report.text="Opening native HTTP input" }
                   val handle=openInput(uri.toString(),headers.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"})
                   if(handle==0L) return "Native HTTP open failed"
