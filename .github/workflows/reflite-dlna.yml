@@ -1965,7 +1965,7 @@ jobs:
               private val analyserWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
               private fun begin(uri:android.net.Uri, source:Intent?) {
                   val job=++generation
-                  report.text="Analysing..."
+                  report.textSize=20f; report.text="Analysing..."
                   val headers=HashMap<String,String>()
                   for(key in listOf("headers","httpHeaders","android.media.intent.extra.HTTP_HEADERS")) {
                       val raw=source?.extras?.get(key)
@@ -2192,6 +2192,13 @@ jobs:
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_inputDuration(JNIEnv *e,jobject self,jlong ptr) {
               Input *in=(Input*)(intptr_t)ptr; return in->fmt->duration;
           }
+          static inline int analyser_code(const AVFrame *f,int p,int x,int y,int range){
+              const uint8_t *row=f->data[p]+y*f->linesize[p];
+              if(f->format==AV_PIX_FMT_YUV420P10LE)return ((const uint16_t*)row)[x];
+              int v=row[x];if(range!=AVCOL_RANGE_JPEG)return v*4;
+              if(p==0)return (v*1023+127)/255;
+              return (int)lrint(512+(v-128)*1023.0/255.0);
+          }
           JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_seekFrame(JNIEnv *e,jobject self,jlong ptr,jlong target) {
               Input *in=(Input*)(intptr_t)ptr; AVStream *st=in->fmt->streams[in->stream];
               av_frame_free(&in->reference[0]); av_frame_free(&in->reference[1]);
@@ -2212,20 +2219,36 @@ jobs:
                       if(st->start_time!=AV_NOPTS_VALUE)t-=st->start_time;
                       int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
                       if(us<target-15000000 || us>target+15000000) continue;
-                      if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags || f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) continue;
+                      if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags) continue;
+                      int trc=f->color_trc==AVCOL_TRC_UNSPECIFIED?st->codecpar->color_trc:f->color_trc;
+                      int sp=f->colorspace==AVCOL_SPC_UNSPECIFIED?st->codecpar->color_space:f->colorspace;
+                      int range=f->color_range==AVCOL_RANGE_UNSPECIFIED?st->codecpar->color_range:f->color_range;
+                      int hdr=trc==AVCOL_TRC_SMPTE2084;
+                      if(hdr){
+                          if(f->format!=AV_PIX_FMT_YUV420P10LE||sp!=AVCOL_SPC_BT2020_NCL)continue;
+                          if(range!=AVCOL_RANGE_MPEG&&range!=AVCOL_RANGE_JPEG)continue;
+                      }else{
+                          if(f->format!=AV_PIX_FMT_YUV420P&&f->format!=AV_PIX_FMT_YUVJ420P&&f->format!=AV_PIX_FMT_YUV420P10LE)continue;
+                          if(trc!=AVCOL_TRC_BT709&&trc!=AVCOL_TRC_UNSPECIFIED&&trc!=AVCOL_TRC_GAMMA22&&trc!=AVCOL_TRC_GAMMA28&&trc!=AVCOL_TRC_SMPTE170M)continue;
+                          if(sp!=AVCOL_SPC_BT709&&sp!=AVCOL_SPC_UNSPECIFIED)continue;
+                          if(f->format==AV_PIX_FMT_YUVJ420P)range=AVCOL_RANGE_JPEG;
+                          if(range==AVCOL_RANGE_UNSPECIFIED)range=AVCOL_RANGE_MPEG;
+                      }
+                      int mode=range+(hdr?0:(trc==AVCOL_TRC_GAMMA22?20:trc==AVCOL_TRC_GAMMA28?30:10));
+                      if(first && (f->format!=first->format||mode!=saved[2]))goto done2;
                       if(first){
                           if(us<=firstus || us-firstus>100000 || f->width!=first->width || f->height!=first->height) goto done2;
                           double ss=0; int64_t nn=0, eligible=0;
                           for(int y=4;y<f->height-4;y+=4)for(int x=4;x<f->width-4;x+=4){
-                              uint16_t *a0=(uint16_t*)(first->data[0]+y*first->linesize[0]), *a1=(uint16_t*)(f->data[0]+y*f->linesize[0]);
+                              
                               int m0=0,m1=0,lo=1024,hi=0;
                               for(int j=-2;j<=2;j++)for(int k=-2;k<=2;k++){
-                                  int v=((uint16_t*)(first->data[0]+(y+j)*first->linesize[0]))[x+k];
-                                  int w=((uint16_t*)(f->data[0]+(y+j)*f->linesize[0]))[x+k];
+                                  int v=analyser_code(first,0,x+k,y+j,range);
+                                  int w=analyser_code(f,0,x+k,y+j,range);
                                   m0+=v;m1+=w;if(v<lo)lo=v;if(v>hi)hi=v;
                               }
                               eligible++;
-                              if(hi-lo<=24 && abs(m0-m1)<=50){double d=a1[x]-a0[x]-(m1-m0)/25.0;ss+=d*d;nn++;}
+                              if(hi-lo<=24 && abs(m0-m1)<=50){double d=analyser_code(f,0,x,y,range)-analyser_code(first,0,x,y,range)-(m1-m0)/25.0;ss+=d*d;nn++;}
                           }
                           in->reference[1]=av_frame_clone(f);
                           saved[10]=nn?1000*sqrt(ss/(2*nn)):0;saved[11]=eligible?1000.0*nn/eligible:0;saved[12]=(us-firstus)/1000;goto done2;
@@ -2233,23 +2256,21 @@ jobs:
                       int top=0,bottom=f->height;
                       int cols=(f->width+3)/4,rows=(bottom-top+3)/4;
                       jint *a=av_malloc_array(23+3*cols*rows,sizeof(jint)); if(!a) goto done2;
-                      a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=us/1000000;
+                      a[0]=cols;a[1]=rows;a[2]=mode;a[3]=us/1000000;
                       double d1=0,d2=0,d4=0,lap=0,flat=0; int64_t npx=0,nflat=0;
                       for(int y=4;y<f->height-4;y++) {
-                          uint16_t *row=(uint16_t*)(f->data[0]+y*f->linesize[0]);
-                          uint16_t *up=(uint16_t*)(f->data[0]+(y-1)*f->linesize[0]);
-                          uint16_t *dn=(uint16_t*)(f->data[0]+(y+1)*f->linesize[0]);
+                          
                           for(int x=4;x<f->width-4;x++){
-                              double v=row[x], a1=row[x+1]-v,a2=row[x+2]-v,a4=row[x+4]-v;
+                              double v=analyser_code(f,0,x,y,range), a1=analyser_code(f,0,x+1,y,range)-v,a2=analyser_code(f,0,x+2,y,range)-v,a4=analyser_code(f,0,x+4,y,range)-v;
                               d1+=a1*a1;d2+=a2*a2;d4+=a4*a4;
-                              double l=4*v-row[x-1]-row[x+1]-up[x]-dn[x];lap+=l*l;npx++;
-                              if(abs((int)row[x-4]-(int)row[x+4])<=4 && abs((int)up[x]-(int)dn[x])<=4){flat+=l*l;nflat++;}
+                              double l=4*v-analyser_code(f,0,x-1,y,range)-analyser_code(f,0,x+1,y,range)-analyser_code(f,0,x,y-1,range)-analyser_code(f,0,x,y+1,range);lap+=l*l;npx++;
+                              if(abs(analyser_code(f,0,x-4,y,range)-analyser_code(f,0,x+4,y,range))<=4 && abs(analyser_code(f,0,x,y-1,range)-analyser_code(f,0,x,y+1,range))<=4){flat+=l*l;nflat++;}
                           }
                       }
                       a[4]=npx?1000*sqrt(d1/npx):0;a[5]=npx?1000*sqrt(d2/npx):0;a[6]=npx?1000*sqrt(d4/npx):0;
                       a[7]=npx?1000*sqrt(lap/npx):0;a[8]=nflat?1000*sqrt(flat/nflat):0;a[9]=npx?1000.0*nflat/npx:0;
                       for(int z=10;z<23;z++)a[z]=0;
-                      for(int scale=2;scale<=3;scale++){
+                      for(int scale=2;hdr&&scale<=3;scale++){
                           int w=f->width/scale,h=f->height/scale;
                           float *low=av_malloc_array(w*h,sizeof(float));if(!low)continue;
                           for(int y=0;y<h;y++)for(int x=0;x<w;x++){
@@ -2273,9 +2294,9 @@ jobs:
                       }
                       int k=23;
                       for(int y=top;y<bottom;y+=4)for(int x=0;x<f->width;x+=4){
-                          a[k++]=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
-                          a[k++]=((uint16_t*)(f->data[1]+y/2*f->linesize[1]))[x/2];
-                          a[k++]=((uint16_t*)(f->data[2]+y/2*f->linesize[2]))[x/2];
+                          a[k++]=analyser_code(f,0,x,y,range);
+                          a[k++]=analyser_code(f,1,x/2,y/2,range);
+                          a[k++]=analyser_code(f,2,x/2,y/2,range);
                       }
                       saved=a;savedk=k;firstus=us;first=av_frame_clone(f);if(!first)goto done2;
                   }
@@ -2306,80 +2327,6 @@ jobs:
               Input *in=(Input*)(intptr_t)ptr;av_frame_free(&in->reference[0]);av_frame_free(&in->reference[1]);avcodec_free_context(&in->dec);avformat_close_input(&in->fmt);av_free(in);
           }
 
-          /* Separate paired-master sampler. The legacy V8 HDR experiment is unchanged. */
-          #include <math.h>
-          static double clamp01(double x){return fmin(1.,fmax(0.,x));}
-          static int pair_code(const AVFrame *f,int p,int x,int y,int bits){
-              const uint8_t *row=f->data[p]+y*f->linesize[p];
-              return bits==8?row[x]:((const uint16_t*)row)[x];
-          }
-          JNIEXPORT jfloatArray JNICALL Java_com_example_liteplayer_HdrAnalyser_pairFrame(JNIEnv *e,jobject self,jlong ptr,jlong target){
-              Input *in=(Input*)(intptr_t)ptr; AVStream *st=in->fmt->streams[in->stream];
-              int64_t ts=av_rescale_q(target,AV_TIME_BASE_Q,st->time_base);
-              if(st->start_time!=AV_NOPTS_VALUE)ts+=st->start_time;
-              if(av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD)<0)return 0;
-              avcodec_flush_buffers(in->dec);
-              AVPacket *p=av_packet_alloc();AVFrame *f=av_frame_alloc();jfloatArray out=0;float *a=0;
-              if(!p||!f)goto cleanup;
-              for(int n=0;n<1600;n++){
-                  if(av_read_frame(in->fmt,p)<0)break;
-                  if(p->stream_index!=in->stream){av_packet_unref(p);continue;}
-                  int err=avcodec_send_packet(in->dec,p);av_packet_unref(p);
-                  if(err<0&&err!=AVERROR(EAGAIN))continue;
-                  while(avcodec_receive_frame(in->dec,f)==0){
-                      if(f->flags&AV_FRAME_FLAG_CORRUPT || f->decode_error_flags)continue;
-                      int64_t t=f->best_effort_timestamp;
-                      if(t==AV_NOPTS_VALUE)continue;
-                      if(st->start_time!=AV_NOPTS_VALUE)t-=st->start_time;
-                      int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
-                      if(us<target-18000)continue;
-                      if(us>target+1000000)goto cleanup;
-                      int bits=f->format==AV_PIX_FMT_YUV420P10LE?10:8;
-                      if(bits==8&&f->format!=AV_PIX_FMT_YUV420P&&f->format!=AV_PIX_FMT_YUVJ420P)goto cleanup;
-                      int trc=f->color_trc==AVCOL_TRC_UNSPECIFIED?st->codecpar->color_trc:f->color_trc;
-                      int sp=f->colorspace==AVCOL_SPC_UNSPECIFIED?st->codecpar->color_space:f->colorspace;
-                      int range=f->color_range==AVCOL_RANGE_UNSPECIFIED?st->codecpar->color_range:f->color_range;
-                      int hdr=trc==AVCOL_TRC_SMPTE2084;
-                      int assumed=(trc==AVCOL_TRC_UNSPECIFIED?1:0)|(sp==AVCOL_SPC_UNSPECIFIED?2:0)|(range==AVCOL_RANGE_UNSPECIFIED?4:0);
-                      if(hdr&&sp!=AVCOL_SPC_BT2020_NCL)goto cleanup;
-                      if(!hdr&&trc!=AVCOL_TRC_BT709&&trc!=AVCOL_TRC_UNSPECIFIED&&trc!=AVCOL_TRC_GAMMA28&&trc!=AVCOL_TRC_GAMMA22&&trc!=AVCOL_TRC_SMPTE170M)goto cleanup;
-                      if(!hdr&&sp!=AVCOL_SPC_BT709&&sp!=AVCOL_SPC_UNSPECIFIED)goto cleanup;
-                      int full=range==AVCOL_RANGE_JPEG||f->format==AV_PIX_FMT_YUVJ420P;
-                      int W=1920,H=1080;
-                      if((f->width!=W&&f->width!=2*W)||f->height!=f->width*9/16)goto cleanup;
-                      int scale=f->width/W,shift=bits-8;
-                      double yc=full?((1<<bits)-1):(219<<shift),yo=full?0:(16<<shift);
-                      double cc=full?((1<<bits)-1):(224<<shift),co=128<<shift;
-                      double lut[4097],gamma=trc==AVCOL_TRC_GAMMA22?2.2:trc==AVCOL_TRC_GAMMA28?2.8:2.4;
-                      for(int i=0;i<=4096;i++){
-                          double v=i/4096.;
-                          if(hdr){double z=pow(v,1./78.84375);lut[i]=10000.*pow(fmax(z-.8359375,0.)/(18.8515625-18.6875*z),1./.1593017578125);}
-                          else lut[i]=100.*pow(v,gamma);
-                      }
-                      a=av_malloc_array(W*H+8,sizeof(float));if(!a)goto cleanup;
-                      a[0]=W;a[1]=H;a[2]=us/1000000.;a[3]=hdr;a[4]=f->width;a[5]=f->height;a[6]=bits;a[7]=assumed;
-                      for(int y=0;y<H;y++)for(int x=0;x<W;x++){
-                          double l=0;
-                          for(int j=0;j<scale;j++)for(int k=0;k<scale;k++){
-                              int xx=x*scale+k,yy=y*scale+j;
-                              double Y=(pair_code(f,0,xx,yy,bits)-yo)/yc;
-                              double u=(pair_code(f,1,xx/2,yy/2,bits)-co)/cc;
-                              double v=(pair_code(f,2,xx/2,yy/2,bits)-co)/cc;
-                              double rr=Y+(hdr?1.4746:1.5748)*v;
-                              double gg=Y-(hdr?.164553:.187324)*u-(hdr?.571353:.468124)*v;
-                              double bb=Y+(hdr?1.8814:1.8556)*u;
-                              int ri=(int)(4096*clamp01(rr)+.5),gi=(int)(4096*clamp01(gg)+.5),bi=(int)(4096*clamp01(bb)+.5);
-                              l+=(hdr?.2627:.2126)*lut[ri]+(hdr?.6780:.7152)*lut[gi]+(hdr?.0593:.0722)*lut[bi];
-                          }
-                          a[8+y*W+x]=l/(scale*scale);
-                      }
-                      out=(*e)->NewFloatArray(e,W*H+8);
-                      if(out)(*e)->SetFloatArrayRegion(e,out,0,W*H+8,a);
-                      goto cleanup;
-                  }
-              }
-          cleanup: av_free(a);av_packet_free(&p);av_frame_free(&f);return out;
-          }
           C
           "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -I. /tmp/hdrdecode.c libavformat/libavformat.a libavcodec/libavcodec.a libavutil/libavutil.a $(find /tmp/ssl-android -name libssl.a | head -1) $(find /tmp/ssl-android -name libcrypto.a | head -1) -lm -lz -ldl -llog -o "$GITHUB_WORKSPACE/proj/app/src/main/jniLibs/arm64-v8a/libhdrdecode.so"
           cd "$GITHUB_WORKSPACE"
@@ -2440,6 +2387,7 @@ jobs:
                       val duration=inputDuration(handle)
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
+                      var sourceMode=0; var sampleCols=0; var sampleRows=0
                       val spatial=DoubleArray(6); val extra=DoubleArray(13); var temporalScenes=0
                       val scenePeaks=mutableListOf<Double>()
                       val gpuReports=ArrayList<String>(); var gpuFailed=false
@@ -2452,8 +2400,14 @@ jobs:
                       if(a==null){seekLog.add((target/1000000).toString()+":failed");continue}
                       val sampleTime=a[3].toLong()*1000000
                       seekLog.add((target/1000000).toString()+":"+a[3])
-                      if(a[2]!=1 && a[2]!=2) continue
-                      if(scene in listOf(2,9,16) && !gpuFailed){
+                      val mode=a[2]
+                      if(mode%10!=1 && mode%10!=2) continue
+                      if(sourceMode!=0 && sourceMode!=mode) continue
+                      sourceMode=mode; sampleCols=a[0]; sampleRows=a[1]
+                      val isHdr=mode<10
+                      val limited=mode%10==1
+                      val gamma=when(mode/10){2->2.2;3->2.8;else->2.4}
+                      if(isHdr && scene in listOf(2,9,16) && !gpuFailed){
                           runOnUiThread { report.text="V8 GPU comparison at position "+(scene+1)+" / 20" }
                           try {
                               val first=referencePixels(handle,0)
@@ -2471,11 +2425,14 @@ jobs:
                       prev=DoubleArray(0)
                           for(k in grid.indices) {
                               val i=23+k*3
-                              val y=if(a[2]==1) (a[i]-64)/876.0 else a[i]/1023.0
-                              val cb=(a[i+1]-512)/(if(a[2]==1) 896.0 else 1023.0)
-                              val cr=(a[i+2]-512)/(if(a[2]==1) 896.0 else 1023.0)
-                              val r=fastPq(y+1.4746*cr); val g=fastPq(y-.164553*cb-.571353*cr); val b=fastPq(y+1.8814*cb)
-                              val l=.2627*r+.678*g+.0593*b
+                              val y=if(limited) (a[i]-64)/876.0 else a[i]/1023.0
+                              val cb=(a[i+1]-512)/(if(limited) 896.0 else 1023.0)
+                              val cr=(a[i+2]-512)/(if(limited) 896.0 else 1023.0)
+                              fun light(v:Double)=if(isHdr)fastPq(v) else 100.0*v.coerceIn(0.0,1.0).pow(gamma)
+                              val r=light(y+if(isHdr)1.4746*cr else 1.5748*cr)
+                              val g=light(y-(if(isHdr).164553 else .187324)*cb-(if(isHdr).571353 else .468124)*cr)
+                              val b=light(y+if(isHdr)1.8814*cb else 1.8556*cb)
+                              val l=if(isHdr).2627*r+.678*g+.0593*b else .2126*r+.7152*g+.0722*b
                               framePeak=maxOf(framePeak,l); grid[k]=l; sum+=l; sq+=l*l; count++
                               val sat=(maxOf(r,g,b)-minOf(r,g,b))/maxOf(maxOf(r,g,b),.000001)
                               chroma+=sat
@@ -2492,6 +2449,24 @@ jobs:
                       if(count==0L) return "No valid seek positions. Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")
                       fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/1000.0)-1};return 0.0}
                       fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
+                      if(sourceMode>=10){
+                          val gamma=when(sourceMode/10){2->2.2;3->2.8;else->2.4}
+                          val out="SDR MASTER | "+sampleCols*4+"x"+sampleRows*4+" grid extent | "+duration/1000000+" s\\n"+
+                              "Frames "+scenes+"/20 | Samples "+count+" | white 100 nits, gamma "+gamma+"\\n"+
+                              "P01 / P05 / P50: "+listOf(.01,.05,.5).joinToString(" / "){f(pct(it))}+"\\n"+
+                              "P95 / P99 / P99.5: "+listOf(.95,.99,.995).joinToString(" / "){f(pct(it))}+"\\n"+
+                              "P99.9 / P99.99 / peak: "+f(pct(.999))+" / "+f(pct(.9999))+" / "+f(scenePeaks.maxOrNull()?:0.0)+"\\n"+
+                              "Mean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+"\\n"+
+                              "Local contrast / gradient / saturation: "+f(local/maxOf(1L,pairs))+" / "+f(edge/maxOf(1L,pairs))+" / "+f(chroma/count)+"\\n"+
+                              "D1 / D2 / D4: "+(0..2).joinToString(" / "){f(spatial[it]/scenes)}+"\\n"+
+                              "Laplacian / flat Laplacian / flat fraction: "+(3..5).joinToString(" / "){f(spatial[it]/scenes)}+"\\n"+
+                              "Temporal residual / coverage / ms: "+(0..2).joinToString(" / "){f(extra[it]/maxOf(1,temporalScenes))}+" ("+temporalScenes+" pairs)\\n"+
+                              "Scene means (4 rows of 5):\\n"+sceneMeans.chunked(5).joinToString("\\n"){it.joinToString(" / "){v->f(v)}}+"\\n"+
+                              "Failed positions: "+seekLog.filter{it.endsWith(":failed")}.joinToString(" / ").ifEmpty{"none"}+"\\n"+
+                              "BT.709 assumed if unspecified; 10-bit equivalent code RMS. No GPU/PQ proxy for SDR."
+                          runOnUiThread{report.textSize=15f}
+                          return out
+                      }
                       return "Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")+"\\nPositions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nDecoded frame times (seconds): "+packetTimes.joinToString(" / ")+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+ "\\nV7 upper tail P99.5/P99.9/P99.99: "+listOf(.995,.999,.9999).joinToString(" / "){f(pct(it))}+"\\nSampled peak: "+f(scenePeaks.maxOrNull() ?: 0.0)+"\\nFrame peaks: "+scenePeaks.joinToString(" / "){f(it)}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
@@ -2728,217 +2703,24 @@ jobs:
               }
           }
           KOTLIN
-      - name: Add explicit paired-master selection and SDR comparison
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("proj/app/src/main/java/com/example/liteplayer/HdrAnalyser.kt")
-          s=p.read_text()
-          def once(a,b):
-              global s
-              assert s.count(a)==1,(a,s.count(a))
-              s=s.replace(a,b,1)
-          once('box.addView(pick); box.addView(report);','''box.addView(pick)
-                  box.addView(Button(this).apply { text="Compare two versions (SDR vs HDR)";setOnClickListener { pairMenu() } })
-                  box.addView(report);''')
-          once('if(request!=71 || result!=RESULT_OK) return\n        begin(uri,data)','''if(result!=RESULT_OK)return
-                  if(request==72 || request==73){
-                      try{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
-                      setSlot(request==73,Source(uri,emptyMap(),"Local "+(uri.lastPathSegment?.substringAfterLast('/')?:"video")))
-                      return
-                  }
-                  if(request==71)begin(uri,data)''')
-          once('        analyserWorker.execute {\n            val resultText=try { analyse(uri,headers) }','''        val incoming=Source(uri,headers,"Incoming stream")
-                  android.app.AlertDialog.Builder(this).setTitle("Select analysis or version").setItems(arrayOf(
-                      "Measure current HDR stream","Find Jellyfin versions","Use current stream as SDR","Use current stream as HDR"
-                  )){_,choice->when(choice){
-                      0->analyserWorker.execute {
-                          val resultText=try{analyse(uri,headers)}catch(e:Exception){"Analysis unavailable: "+e.javaClass.simpleName}
-                          runOnUiThread{if(job==generation)report.text=resultText}
-                      }
-                      1->discover(incoming)
-                      2->setSlot(false,incoming)
-                      3->setSlot(true,incoming)
-                  }}.show()
-              }
-              private external fun pairFrame(handle:Long,target:Long):FloatArray?
-              private data class Source(val uri:android.net.Uri,val headers:Map<String,String>,val label:String)
-              private data class Opened(val handle:Long,val fd:android.os.ParcelFileDescriptor?)
-              private var sdr:Source?=null
-              private var hdr:Source?=null
-              private var offsetSec=0.0
-              private fun setSlot(isHdr:Boolean,source:Source){
-                  if(isHdr)hdr=source else sdr=source
-                  pairMenu()
-              }
-              private fun pairMenu(){
-                  val names=arrayOf("SDR: "+(sdr?.label?:"not selected"),"HDR: "+(hdr?.label?:"not selected"),
-                      "Timestamp offset: "+offsetSec+" s (HDR minus SDR)","Compare matched positions")
-                  android.app.AlertDialog.Builder(this).setTitle("Paired master comparison").setItems(names){_,i->
-                      when(i){
-                          0,1->pickSlot(i==1)
-                          2->{val edit=EditText(this).apply{setText(offsetSec.toString());inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED}
-                              android.app.AlertDialog.Builder(this).setTitle("HDR minus SDR seconds").setView(edit).setPositiveButton("OK"){_,_->offsetSec=edit.text.toString().toDoubleOrNull()?.takeIf{it.isFinite()}?.coerceIn(-300.0,300.0)?:0.0;pairMenu()}.show()}
-                          3->{val a=sdr;val b=hdr;if(a==null||b==null){report.text="Select both sources first";pairMenu()}else{
-                              val job=++generation;val offset=offsetSec
-                              analyserWorker.execute{val result=try{compareMasters(a,b,offset)}catch(e:Exception){"Comparison failed: "+e.javaClass.simpleName};runOnUiThread{if(job==generation)report.text=result}}
-                          }}
-                      }
-                  }.setNegativeButton("Close",null).show()
-              }
-              private fun pickSlot(isHdr:Boolean){
-                  android.app.AlertDialog.Builder(this).setTitle(if(isHdr)"Select HDR source" else "Select SDR source").setItems(arrayOf("Local video file","Enter direct HTTP(S) URL")){_,i->
-                      if(i==0)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="video/*";addCategory(Intent.CATEGORY_OPENABLE)},if(isHdr)73 else 72)
-                      else{val edit=EditText(this).apply{inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI}
-                          android.app.AlertDialog.Builder(this).setTitle("Direct stream URL").setView(edit).setPositiveButton("Use"){_,_->val uri=android.net.Uri.parse(edit.text.toString().trim());if(uri.scheme=="http"||uri.scheme=="https")setSlot(isHdr,Source(uri,emptyMap(),"Direct stream"))else report.text="HTTP(S) URL required"}.show()}
-                  }.show()
-              }
-              private fun discover(source:Source){
-                  report.text="Looking up versions on the same media server..."
-                  analyserWorker.execute{
-                      try{
-                          val u=source.uri
-                          val path=u.encodedPath.orEmpty()
-                          val m=Regex("/Videos/([A-Za-z0-9-]+)/",RegexOption.IGNORE_CASE).find(path)?:error("Not a Jellyfin video URL")
-                          val root=path.substring(0,m.range.first);val item=m.groupValues[1]
-                          val authKeys=u.queryParameterNames.filter{it.equals("api_key",true)||it.equals("X-Emby-Token",true)||it.equals("token",true)}
-                          fun endpoint(p:String):android.net.Uri.Builder{
-                              val b=u.buildUpon().encodedPath(root+p).clearQuery().fragment(null)
-                              for(key in authKeys)u.getQueryParameter(key)?.let{b.appendQueryParameter(key,it)}
-                              return b
-                          }
-                          val conn=java.net.URL(endpoint("/Items/"+item+"/PlaybackInfo").appendQueryParameter("IsPlayback","false").build().toString()).openConnection() as java.net.HttpURLConnection
-                          val authHeaders=source.headers.filterKeys{it.equals("Authorization",true)||it.equals("X-Emby-Token",true)||it.equals("X-MediaBrowser-Token",true)||it.equals("X-Emby-Authorization",true)}
-                          conn.instanceFollowRedirects=false;conn.connectTimeout=8000;conn.readTimeout=8000
-                          for((k,v)in authHeaders)conn.setRequestProperty(k,v)
-                          val json=try{check(conn.responseCode==200){"PlaybackInfo not accessible"};org.json.JSONObject(conn.inputStream.bufferedReader().use{it.readText()})}finally{conn.disconnect()}
-                          val entries=json.getJSONArray("MediaSources");val sources=ArrayList<Source>()
-                          for(i in 0 until entries.length()){
-                              val entry=entries.getJSONObject(i);val id=entry.optString("Id");if(id.isBlank())continue
-                              val streams=entry.optJSONArray("MediaStreams");var desc=""
-                              if(streams!=null)for(j in 0 until streams.length()){val v=streams.getJSONObject(j);if(v.optString("Type")=="Video"){desc=" — "+v.optInt("Width")+"x"+v.optInt("Height")+" "+v.optString("Codec")+" "+v.optString("VideoRangeType",v.optString("VideoRange"));break}}
-                              val name=entry.optString("Name","Version "+(i+1))+desc
-                              val uri=endpoint("/Videos/"+item+"/stream").appendQueryParameter("Static","true").appendQueryParameter("MediaSourceId",id).build()
-                              sources.add(Source(uri,authHeaders,name))
-                          }
-                          check(sources.isNotEmpty()){"No versions returned"}
-                          runOnUiThread{
-                              fun choose(isHdr:Boolean){
-                                  android.app.AlertDialog.Builder(this).setTitle(if(isHdr)"Choose HDR master" else "Choose SDR master").setItems(sources.map{it.label}.toTypedArray()){_,i->
-                                      if(isHdr){hdr=sources[i];pairMenu()}else{sdr=sources[i];choose(true)}
-                                  }.setNegativeButton("Cancel",null).show()
-                              }
-                              choose(false)
-                          }
-                      }catch(e:Exception){runOnUiThread{report.text="Version lookup unavailable. Select local files or direct URLs, or assign two incoming streams separately." ;pairMenu()}}
-                  }
-              }
-              private fun openSource(s:Source):Opened{
-                  val fd=if(s.uri.scheme=="content")contentResolver.openFileDescriptor(s.uri,"r")?:error("Local file unavailable")else null
-                  val url=if(fd!=null)"/proc/self/fd/"+fd.fd else s.uri.toString()
-                  val headers=s.headers.filter{(k,v)->!k.contains('\\r')&&!k.contains('\\n')&&!v.contains('\\r')&&!v.contains('\\n')}.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"}
-                  val h=openInput(url,headers);if(h==0L){fd?.close();error("Native input: "+openError())}
-                  return Opened(h,fd)
-              }
-              private fun closeSource(s:Opened){try{closeInput(s.handle)}finally{s.fd?.close()}}
-              private fun compareMasters(s:Source,h:Source,offset:Double):String{
-                  System.loadLibrary("hdrdecode")
-                  if(s.uri.scheme=="https"||h.uri.scheme=="https"){
-                      java.io.File(filesDir,"hdr-ca.pem").outputStream().use{out->java.io.File("/system/etc/security/cacerts").listFiles()?.filter{it.isFile}?.forEach{f->f.inputStream().use{it.copyTo(out)};out.write(10)}}
-                  }
-                  val a=openSource(s)
-                  try{
-                      val b=openSource(h)
-                      try{
-                          val da=inputDuration(a.handle);val db=inputDuration(b.handle)
-                          if(da<=0||db<=0)return "Duration unavailable; cannot compare"
-                          val shift=(offset*1000000).toLong();val d=minOf(da,db-shift)
-                          val bins=32;val hist=Array(bins){LongArray(1024)};val sx=DoubleArray(bins);val counts=LongArray(bins)
-                          var accepted=0;var rejected=0;var assumptions=0;val lines=ArrayList<String>()
-                          var total=0L;var gradS=0.0;var gradH=0.0;var blackS=0.0;var blackH=0.0;var blackN=0L
-                          fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
-                          val W=1920;val H=1080
-                          for(i in 0 until 12){
-                              val target=(d*(.08+.84*i/11.0)).toLong()
-                              runOnUiThread{report.text="Comparing paired position "+(i+1)+" / 12"}
-                              val x=pairFrame(a.handle,target);val y=pairFrame(b.handle,target+shift)
-                              if(x==null||y==null){rejected++;lines.add((target/1000000).toString()+"s: decode/raster unavailable");continue}
-                              if(x[3]!=0f||y[3]!=1f)return "Wrong versions selected: SDR slot must be SDR and HDR slot must be PQ."
-                              assumptions=assumptions or x[7].toInt() or y[7].toInt()
-                              // Compare coarse log-luminance structure and search a small fixed registration window.
-                              var best=-2.0;var dx=0;var dy=0
-                              for(j in -16..16 step 8)for(k in -16..16 step 8){
-                                  var u=0.0;var v=0.0;var uu=0.0;var vv=0.0;var uv=0.0;var n=0
-                                  for(row in 32 until H-32 step 32)for(col in 32 until W-32 step 32){
-                                      val p=kotlin.math.ln1p(x[8+row*W+col].toDouble())
-                                      val q=kotlin.math.ln1p(y[8+(row+j)*W+col+k].toDouble())
-                                      u+=p;v+=q;uu+=p*p;vv+=q*q;uv+=p*q;n++
-                                  }
-                                  val corr=(uv-u*v/n)/kotlin.math.sqrt(maxOf(1e-12,(uu-u*u/n)*(vv-v*v/n)))
-                                  if(corr>best){best=corr;dx=k;dy=j}
-                              }
-                              if(best<.92||kotlin.math.abs(y[2]-x[2]-offset)>.065){rejected++;lines.add(f(x[2].toDouble())+"s: rejected, correlation "+f(best));continue}
-                              accepted++;lines.add(f(x[2].toDouble())+" / "+f(y[2].toDouble())+" s: correlation "+f(best)+", shift "+dx+"/"+dy)
-                              for(row in 32 until H-32 step 4)for(col in 32 until W-32 step 4){
-                                  val p=8+row*W+col;val q=8+(row+dy)*W+col+dx
-                                  val l=x[p].toDouble();val r=y[q].toDouble()
-                                  val bin=((l/100.0).coerceIn(0.0,1.0).pow(1.0/2.4)*bins).toInt().coerceIn(0,bins-1)
-                                  val hi=(kotlin.math.log10(1+r)*250).toInt().coerceIn(0,1023)
-                                  hist[bin][hi]++;counts[bin]++;sx[bin]+=l
-                                  gradS+=kotlin.math.abs(x[p+1]-x[p]);gradH+=kotlin.math.abs(y[q+1]-y[q]);total++
-                                  if(l<1.0){blackS+=l;blackH+=r;blackN++}
-                              }
-                          }
-                          if(accepted==0)return "No sufficiently matching frames. Check versions, cuts and timestamp offset.\\n"+lines.joinToString("\\n")
-                          val table=ArrayList<String>()
-                          for(i in 0 until bins){
-                              val n=counts[i];if(n<100)continue
-                              fun pct(q:Double):Double{var cumulative=0L;for(j in hist[i].indices){cumulative+=hist[i][j];if(cumulative>=n*q)return 10.0.pow(j/250.0)-1};return 0.0}
-                              table.add(f(sx[i]/n)+" -> "+f(pct(.5))+" ["+f(pct(.1))+"–"+f(pct(.9))+"]; n="+n)
-                          }
-                          return "PAIRED SDR / HDR MASTER PROBE\\nSDR: "+s.label+"\\nHDR: "+h.label+
-                              "\\nMatched candidates: "+accepted+"/12; rejected "+rejected+"\\n"+lines.joinToString("\\n")+
-                              "\\nSDR reference white assumed 100 nits; display gamma 2.4 unless explicitly tagged. Metadata fallback flags: "+assumptions+
-                              "\\nCommon 1920x1080 grid, HDR box-averaged in linear light. No exact-frame identity or crop verification claimed."+
-                              "\\nSDR<1 nit mean SDR/HDR: "+f(blackS/maxOf(1L,blackN))+" / "+f(blackH/maxOf(1L,blackN))+
-                              "\\nAbsolute one-pixel gradient SDR/HDR: "+f(gradS/maxOf(1L,total))+" / "+f(gradH/maxOf(1L,total))+
-                              "\\nPaired luminance bins: mean SDR -> median HDR [P10–P90], n\\n"+table.joinToString("\\n")+
-                              "\\nRaw conditional statistics, not a fitted correction. Gradient includes tonal mapping. Physical display unmeasured."
-                      }finally{closeSource(b)}
-                  }finally{closeSource(a)}
-              }
-              private fun unusedLegacyDispatch(uri:android.net.Uri,headers:Map<String,String>,job:Int){
-                  analyserWorker.execute {
-                      val resultText=try { analyse(uri,headers) }''')
-          # Make new incoming intents reach the same activity while slots are held.
-          m=Path("proj/app/src/main/AndroidManifest.xml")
-          import xml.etree.ElementTree as ET
-          ns="{http://schemas.android.com/apk/res/android}"
-          ET.register_namespace("android","http://schemas.android.com/apk/res/android")
-          tree=ET.parse(m)
-          for a in tree.getroot().find("application").findall("activity"):
-              if a.get(ns+"name")=="com.example.liteplayer.HdrAnalyser":a.set(ns+"launchMode","singleTop")
-          tree.write(m,encoding="unicode")
-          p.write_text(s)
-          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V9.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V10.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser-V9.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V9.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V9.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V10.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V10.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V10.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: HDR-Analyser-APK
-          path: dist/HdrAnalyser-V9.apk
+          path: dist/HdrAnalyser-V10.apk
