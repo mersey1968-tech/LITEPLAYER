@@ -1915,7 +1915,7 @@ jobs:
                       startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="video/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 71)
                   } }
                   report=TextView(this).apply { textSize=20f; text="Independent HDR sample probe. No playback changes." }
-                  box.addView(pick); box.addView(report); setContentView(box)
+                  box.addView(pick); box.addView(report); setContentView(ScrollView(this).apply { addView(box) })
               }
               override fun onActivityResult(request:Int,result:Int,data:Intent?) {
                   super.onActivityResult(request,result,data)
@@ -1945,6 +1945,16 @@ jobs:
                       val info=MediaCodec.BufferInfo()
                       val hist=LongArray(1024)
                       var frames=0; var total=0L; var eos=false
+                      val nitsHist=LongArray(1001)
+                      var rgbCount=0L; var sumL=0.0; var sumL2=0.0
+                      var chromaSum=0.0; var edgeSum=0.0; var localSum=0.0; var pairs=0L
+                      var temporalSum=0.0; var temporalPairs=0L
+                      var prev=DoubleArray(0)
+                      val chromaBins=DoubleArray(4); val chromaCounts=LongArray(4)
+                      fun pq(v:Double):Double {
+                          val p=v.coerceIn(0.0,1.0).pow(1.0/78.84375)
+                          return 10000.0*(kotlin.math.max(p-0.8359375,0.0)/(18.8515625-18.6875*p)).pow(1.0/0.1593017578125)
+                      }
                       val deadline=android.os.SystemClock.elapsedRealtime()+120000
                       while(frames<120 && android.os.SystemClock.elapsedRealtime()<deadline) {
                           if(!eos) {
@@ -1966,10 +1976,45 @@ jobs:
                                       val p=image.planes[0]
                                       val b=p.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
                                       val crop=image.cropRect
+                                      val of=c.outputFormat
+                                      val standard=if(of.containsKey(MediaFormat.KEY_COLOR_STANDARD)) of.getInteger(MediaFormat.KEY_COLOR_STANDARD) else -1
+                                      val outRange=if(of.containsKey(MediaFormat.KEY_COLOR_RANGE)) of.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
+                                      val outTransfer=if(of.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) of.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
+                                      val planes=image.planes
+                                      val valid=standard==6 && outTransfer==6 && (outRange==1 || outRange==2) && planes.size>=3
+                                      val grid=ArrayList<Double>()
+                                      val cols=(crop.width()+7)/8
+                                      fun code(p:android.media.Image.Plane,x:Int,y:Int):Int {
+                                          val q=p.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                          val k=y*p.rowStride+x*p.pixelStride
+                                          return if(k>=0 && k+1<q.limit()) (q.getShort(k).toInt() and 65535) ushr 6 else -1
+                                      }
                                       for(y in crop.top until crop.bottom step 8) for(x in crop.left until crop.right step 8) {
                                           val off=y*p.rowStride+x*p.pixelStride
-                                          if(off+1<b.limit()) { val v=(b.getShort(off).toInt() and 65535) ushr 6; hist[v]++; total++ }
+                                          if(off+1<b.limit()) { val v=(b.getShort(off).toInt() and 65535) ushr 6; hist[v]++; total++
+                                              if(valid) {
+                                                  val u=code(planes[1],x/2,y/2); val w=code(planes[2],x/2,y/2)
+                                                  if(u>=0 && w>=0) {
+                                                      val yy=if(outRange==2) (v-64)/876.0 else v/1023.0
+                                                      val cb=(u-512)/(if(outRange==2) 896.0 else 1023.0)
+                                                      val cr=(w-512)/(if(outRange==2) 896.0 else 1023.0)
+                                                      val rr=pq(yy+1.4746*cr); val gg=pq(yy-.164553*cb-.571353*cr); val bb=pq(yy+1.8814*cb)
+                                                      val l=.2627*rr+.6780*gg+.0593*bb
+                                                      val sat=(maxOf(rr,gg,bb)-minOf(rr,gg,bb))/maxOf(maxOf(rr,gg,bb),.000001)
+                                                      val bin=if(l<1) 0 else if(l<10) 1 else if(l<100) 2 else 3
+                                                      chromaBins[bin]+=sat; chromaCounts[bin]++
+                                                      chromaSum+=sat; sumL+=l; sumL2+=l*l; rgbCount++
+                                                      nitsHist[(100*kotlin.math.log10(1+l)).toInt().coerceIn(0,1000)]++
+                                                      val k=grid.size
+                                                      if(k%cols!=0) { val d=kotlin.math.abs(l-grid[k-1]); edgeSum+=d; localSum+=d/(l+grid[k-1]+.01); pairs++ }
+                                                      if(k>=cols) { val d=kotlin.math.abs(l-grid[k-cols]); edgeSum+=d; localSum+=d/(l+grid[k-cols]+.01); pairs++ }
+                                                      if(k<prev.size) { temporalSum+=kotlin.math.abs(l-prev[k]); temporalPairs++ }
+                                                      grid.add(l)
+                                                  }
+                                              }
+                                          }
                                       }
+                                      prev=grid.toDoubleArray()
                                       frames++
                                   }
                               }
@@ -1979,7 +2024,18 @@ jobs:
                       }
                       if(total==0L) return "No readable P010 samples. Decoder: "+c.name
                       fun pct(q:Double):Int { var n=0L; for(i in hist.indices) { n+=hist[i]; if(n>=total*q) return i }; return 1023 }
-                      return "P010 luma code probe (not RGB luminance)\nDecoder: "+c.name+"\nPQ transfer: "+transfer+"  Range: "+range+"\nFrames: "+frames+"  Samples: "+total+"\nP01 / P05 / P50 / P95 / P99:\n"+listOf(.01,.05,.5,.95,.99).joinToString(" / "){pct(it).toString()}+"\nOccupied codes: "+hist.count{it>0}+"\nMin / max: "+hist.indexOfFirst{it>0}+" / "+hist.indexOfLast{it>0}+"\nNo physical EOTF or reconstruction match claimed."
+                      fun np(q:Double):Double { var n=0L; for(i in nitsHist.indices) { n+=nitsHist[i]; if(n>=rgbCount*q) return 10.0.pow(i/100.0)-1 }; return 0.0 }
+                      fun f(v:Double)=String.format(java.util.Locale.US,"%.3f",v)
+                      val stats=if(rgbCount==0L) "\nRGB luminance unavailable: decoder format/chroma not verified." else {
+                          val mean=sumL/rgbCount
+                          "\nEstimated RGB luminance nits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(np(it))}+
+                          "\nMean / RMS contrast nits: "+f(mean)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sumL2/rgbCount-mean*mean)))+
+                          "\nLocal contrast (8px spacing): "+f(localSum/maxOf(1L,pairs))+
+                          "\nSpatial gradient nits: "+f(edgeSum/maxOf(1L,pairs))+
+                          "\nTemporal difference nits (motion included): "+f(temporalSum/maxOf(1L,temporalPairs))+
+                          "\nRGB saturation by nits <1 / 1-10 / 10-100 / 100+: "+chromaBins.indices.joinToString(" / "){if(chromaCounts[it]>0) f(chromaBins[it]/chromaCounts[it]) else "NA"}
+                      }
+                      return "P010 luma code probe (not RGB luminance)\nDecoder: "+c.name+"\nPQ transfer: "+transfer+"  Range: "+range+"\nFrames: "+frames+"  Samples: "+total+"\nP01 / P05 / P50 / P95 / P99:\n"+listOf(.01,.05,.5,.95,.99).joinToString(" / "){pct(it).toString()}+"\nOccupied codes: "+hist.count{it>0}+"\nMin / max: "+hist.indexOfFirst{it>0}+" / "+hist.indexOfLast{it>0}+stats+"\nNo physical EOTF or reconstruction match claimed."
                   } finally { try { codec?.release() } finally { ex.release() } }
               }
           }
