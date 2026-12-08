@@ -1885,24 +1885,103 @@ jobs:
               s=s.replace(old,new)
               p.write_text(s)
           PY
+      - name: Confirm live picture profile reaches active shader
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"ShiningPresentation.kt"
+          s=p.read_text()
+          s=once(s,"    @Volatile var enhanced: Boolean = true",'''    @Volatile var enhanced: Boolean = true
+              @Volatile var requestedEpoch: Int = 0
+              @Volatile var confirmedEpoch: Int = -1
+              @Volatile var confirmation: String = "No processed frame yet"
+              fun confirm(epoch:Int, program:Int, uniform:String, path:String, hdr:Boolean) {
+                  if(epoch==0 || confirmedEpoch==epoch || epoch!=requestedEpoch) return
+                  val loc=android.opengl.GLES30.glGetUniformLocation(program,uniform)
+                  val value=FloatArray(1)
+                  if(loc>=0) android.opengl.GLES30.glGetUniformfv(program,loc,value,0)
+                  val expected=if(enhanced)1f else 0f
+                  val ok=loc>=0 && kotlin.math.abs(value[0]-expected)<.01f
+                  confirmation=path+" / "+(if(hdr)"HDR10" else "SDR")+" / "+
+                      (if(ok)(if(enhanced)"Enhanced applied" else "Faithful applied") else "Profile uniform NOT confirmed")
+                  confirmedEpoch=epoch
+              }''')
+          p.write_text(s)
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          a='''ShiningPresentation.enhanced = index == 1
+                                  scalerView?.requestRender()
+                                  prefs.edit().putBoolean("shining_enhanced", index == 1).apply()'''
+          b='''ShiningPresentation.enhanced = index == 1
+                                  prefs.edit().putBoolean("shining_enhanced", index == 1).apply()
+                                  val fmt=resolvedScalerFormat()
+                                  if(!allowedForReferenceScaler(fmt)){
+                                      Toast.makeText(this,"Profile bypass: native HDR/4K or unsupported source",Toast.LENGTH_LONG).show()
+                                  }else{
+                                      val epoch=++ShiningPresentation.requestedEpoch
+                                      if(!referenceScalerEnabled){
+                                          referenceScalerEnabled=true
+                                          prefs.edit().putBoolean("neural_enabled",true).apply()
+                                          applyRefliteScaler()
+                                      }
+                                      scalerView?.requestRender()
+                                      val handler=android.os.Handler(android.os.Looper.getMainLooper())
+                                      val deadline=android.os.SystemClock.uptimeMillis()+5000L
+                                      handler.post(object:Runnable{
+                                          override fun run(){
+                                              if(isFinishing || isDestroyed || epoch!=ShiningPresentation.requestedEpoch)return
+                                              if(ShiningPresentation.confirmedEpoch==epoch){
+                                                  Toast.makeText(this@MainActivity,ShiningPresentation.confirmation,Toast.LENGTH_LONG).show()
+                                              }else if(android.os.SystemClock.uptimeMillis()>=deadline){
+                                                  Toast.makeText(this@MainActivity,"No processed frame confirmed; scaler "+(if(scalerView==null)"inactive" else "not rendering"),Toast.LENGTH_LONG).show()
+                                              }else handler.postDelayed(this,100L)
+                                          }
+                                      })
+                                  }'''
+          # The generated menu indentation can differ from its workflow representation.
+          import re
+          pat=r'ShiningPresentation\.enhanced = index == 1\s*scalerView\?\.requestRender\(\)\s*prefs\.edit\(\)\.putBoolean\("shining_enhanced", index == 1\)\.apply\(\)'
+          s,n=re.subn(pat,lambda m:b,s)
+          assert n==1,n
+          p.write_text(s)
+          for name in ("Temporal720.kt","Temporal1080.kt"):
+              p=root/name
+              s=p.read_text()
+              a="G.glUseProgram(present)\n        G.glUniform1f(shiningLocation,if(ShiningPresentation.enhanced)1f else 0f)"
+              s=once(s,a,"val profileEpoch=ShiningPresentation.requestedEpoch\n        "+a)
+              a='check(G.glGetError()==G.GL_NO_ERROR){"Temporal GPU render failed"}'
+              s=once(s,a,a+'\n        ShiningPresentation.confirm(profileEpoch,present,"enhanced","'+name.removesuffix(".kt")+'",hdrOutput)')
+              p.write_text(s)
+          p=root/"FsrcnnxPipeline.kt"
+          s=p.read_text()
+          a='setUniform1f(composite,"uShiningEnhanced",if(ShiningPresentation.enhanced)1f else 0f)'
+          s=once(s,a,"val profileEpoch=ShiningPresentation.requestedEpoch\n        "+a)
+          a='check(GLES30.glGetError()==GLES30.GL_NO_ERROR){"FSRCNNX GPU render failed"}'
+          s=once(s,a,a+'\n        ShiningPresentation.confirm(profileEpoch,composite,"uShiningEnhanced","FSRCNNX",hdr)')
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V9.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V9.1.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V9.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V9.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V9.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V9.1.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V9.1.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V9.1.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V9-APK
-          path: dist/Shining-V9.apk
+          name: Shining-V9.1-APK
+          path: dist/Shining-V9.1.apk
