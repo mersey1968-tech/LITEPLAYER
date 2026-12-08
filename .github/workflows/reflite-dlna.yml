@@ -2176,14 +2176,18 @@ jobs:
                       val duration=if(fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
-                      val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>()
+                      val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
                       if(handle!=0L) nativeClose(handle)
                       handle=nativeOpen(extra)
                       if(handle==0L) return "Decoder reset failed"
                       runOnUiThread { report.text="Seeking position "+(scene+1)+" / 20" }
-                      ex.seekTo((duration*(.04+.92*scene/19.0)).toLong(),MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                      val target=(duration*(.04+.92*scene/19.0)).toLong()
+                      ex.seekTo(target,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                      val landed=ex.sampleTime
+                      seekLog.add("${target/1000000}:${landed/1000000}")
+                      if(landed<0 || kotlin.math.abs(target-landed)>15000000L) continue
                       runOnUiThread { report.text="Seek returned; decoding position "+(scene+1)+" / 20" }
                       prev=DoubleArray(0)
                       var sceneFrames=0; var decoded=0; val before=sum; val beforeCount=count
@@ -2227,10 +2231,10 @@ jobs:
                       }
                       if(count>beforeCount){scenes++;sceneMeans.add((sum-before)/(count-beforeCount))}
                       }
-                      if(count==0L) return "No decoded frames"
+                      if(count==0L) return "No valid seek positions. Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")
                       fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/100.0)-1};return 0.0}
                       fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
-                      return "Positions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nAccepted input packet times (seconds): "+packetTimes.joinToString(" / ")+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
+                      return "Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")+"\\nPositions sampled: "+scenes+"/20; mean nits per position: "+sceneMeans.joinToString(" / "){f(it)}+ "\\nSaturation by nits <1 / 1-10 / 10-100 / 100+: "+satBins.indices.joinToString(" / "){if(satCounts[it]>0) f(satBins[it]/satCounts[it]) else "NA"}+"\\nAccepted input packet times (seconds): "+packetTimes.joinToString(" / ")+"\\nFFmpeg native 10-bit BT2020 PQ\\nFrames: "+frames+" Samples: "+count+
                           "\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
