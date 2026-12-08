@@ -1486,10 +1486,9 @@ jobs:
                           val prefs = getSharedPreferences("reflite_video", MODE_PRIVATE)
                           AlertDialog.Builder(this)
                               .setTitle("Picture profile (720p / 1080p SDR)")
-                              .setSingleChoiceItems(arrayOf("Source faithful", "Enhanced"), if (ShiningPresentation.enhanced) 1 else 0) { d, index ->
+                              .setSingleChoiceItems(arrayOf("Source faithful", "Enhanced"), if (ShiningPresentation.enhanced) 1 else 0) { _, index ->
                                   ShiningPresentation.enhanced = index == 1
                                   prefs.edit().putBoolean("shining_enhanced", index == 1).apply()
-                                  d.dismiss()
                               }.setNegativeButton("Cancel", null).show()
                       }
                       .setNegativeButton("Cancel", null).show()''')
