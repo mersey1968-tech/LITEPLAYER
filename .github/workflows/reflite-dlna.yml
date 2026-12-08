@@ -2014,10 +2014,10 @@ jobs:
               assert n==1,(name,'gain',n)
               # Preserve SDR-only presentation. Disable the older gamma-domain
               # remaster only for HDR conversion so it cannot double-apply tone.
-              old='if ('+u+'>.5) {\n                  float t=clamp('
-              assert s.count(old)==1,(name,'old remaster',s.count(old))
+              pattern=r'if\s*\(\s*'+re.escape(u)+r'\s*>\s*\.5\s*\)\s*\{\s*float\s+t\s*=\s*clamp\('
               gate='uHdr<.5' if name=='FsrcnnxPipeline.kt' else chr(36)+'{if (hdrOutput) "false" else "true"}'
-              s=s.replace(old,'if ('+u+'>.5 && '+gate+') {\n                  float t=clamp(',1)
+              s,n=re.subn(pattern,lambda _: 'if ('+u+'>.5 && '+gate+') {\n                  float t=clamp(',s)
+              assert n==1,(name,'old remaster',n)
               p.write_text(s)
           print("Shining144: 100001 monotonic points and 7 knot assertions passed. Peak neutral white",evaluate(100.))
           PY
