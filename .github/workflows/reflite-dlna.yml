@@ -2148,7 +2148,7 @@ jobs:
           JNIEXPORT void JNICALL Java_com_example_liteplayer_HdrAnalyser_nativeClose(JNIEnv *e,jobject self,jlong ptr) {
               AVCodecContext *c=(AVCodecContext*)(intptr_t)ptr; avcodec_free_context(&c);
           }
-          typedef struct { AVFormatContext *fmt; AVCodecContext *dec; int stream; } Input;
+          typedef struct { AVFormatContext *fmt; AVCodecContext *dec; int stream; AVFrame *reference[2]; } Input;
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_openInput(JNIEnv *e,jobject self,jstring url,jstring headers) {
               const char *u=(*e)->GetStringUTFChars(e,url,0), *h=(*e)->GetStringUTFChars(e,headers,0);
               Input *in=av_mallocz(sizeof(*in)); AVDictionary *opts=0;
@@ -2172,6 +2172,7 @@ jobs:
           }
           JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_seekFrame(JNIEnv *e,jobject self,jlong ptr,jlong target) {
               Input *in=(Input*)(intptr_t)ptr; AVStream *st=in->fmt->streams[in->stream];
+              av_frame_free(&in->reference[0]); av_frame_free(&in->reference[1]);
               int64_t ts=av_rescale_q(target,AV_TIME_BASE_Q,st->time_base);
               if(st->start_time!=AV_NOPTS_VALUE) ts+=st->start_time;
               if(av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD)<0) return 0;
@@ -2204,6 +2205,7 @@ jobs:
                               eligible++;
                               if(hi-lo<=24 && abs(m0-m1)<=50){double d=a1[x]-a0[x]-(m1-m0)/25.0;ss+=d*d;nn++;}
                           }
+                          in->reference[1]=av_frame_clone(f);
                           saved[10]=nn?1000*sqrt(ss/(2*nn)):0;saved[11]=eligible?1000.0*nn/eligible:0;saved[12]=(us-firstus)/1000;goto done2;
                       }
                       int top=0,bottom=f->height;
@@ -2256,10 +2258,30 @@ jobs:
                       saved=a;savedk=k;firstus=us;first=av_frame_clone(f);if(!first)goto done2;
                   }
               }
-          done2: if(saved){result=(*e)->NewIntArray(e,savedk);if(result)(*e)->SetIntArrayRegion(e,result,0,savedk,saved);av_free(saved);}av_frame_free(&first); av_packet_free(&p);av_frame_free(&f);return result;
+          done2: if(saved && first) in->reference[0]=av_frame_clone(first); if(saved){result=(*e)->NewIntArray(e,savedk);if(result)(*e)->SetIntArrayRegion(e,result,0,savedk,saved);av_free(saved);}av_frame_free(&first); av_packet_free(&p);av_frame_free(&f);return result;
+          }
+          JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_referencePixels(JNIEnv *e,jobject self,jlong ptr,jint which) {
+              Input *in=(Input*)(intptr_t)ptr;
+              if(which<0 || which>1) return 0;
+              AVFrame *f=in->reference[which];
+              if(!f || f->width!=3840 || f->height!=2160 || f->format!=AV_PIX_FMT_YUV420P10LE ||
+                  (f->color_range!=AVCOL_RANGE_MPEG && f->color_range!=AVCOL_RANGE_JPEG)) return 0;
+              int n=f->width*f->height;
+              jintArray result=(*e)->NewIntArray(e,n+3); if(!result)return 0;
+              jint header[3]={f->width,f->height,f->color_range};
+              (*e)->SetIntArrayRegion(e,result,0,3,header);
+              jint *row=av_malloc_array(f->width,sizeof(jint)); if(!row)return 0;
+              for(int y=0;y<f->height;y++){
+                  const uint16_t *Y=(const uint16_t*)(f->data[0]+y*f->linesize[0]);
+                  const uint16_t *U=(const uint16_t*)(f->data[1]+(y/2)*f->linesize[1]);
+                  const uint16_t *V=(const uint16_t*)(f->data[2]+(y/2)*f->linesize[2]);
+                  for(int x=0;x<f->width;x++)row[x]=(jint)(0xc0000000u|(Y[x]&1023u)|((U[x/2]&1023u)<<10)|((V[x/2]&1023u)<<20));
+                  (*e)->SetIntArrayRegion(e,result,3+y*f->width,f->width,row);
+              }
+              av_free(row);return result;
           }
           JNIEXPORT void JNICALL Java_com_example_liteplayer_HdrAnalyser_closeInput(JNIEnv *e,jobject self,jlong ptr){
-              Input *in=(Input*)(intptr_t)ptr;avcodec_free_context(&in->dec);avformat_close_input(&in->fmt);av_free(in);
+              Input *in=(Input*)(intptr_t)ptr;av_frame_free(&in->reference[0]);av_frame_free(&in->reference[1]);avcodec_free_context(&in->dec);avformat_close_input(&in->fmt);av_free(in);
           }
           C
           "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -I. /tmp/hdrdecode.c libavformat/libavformat.a libavcodec/libavcodec.a libavutil/libavutil.a $(find /tmp/ssl-android -name libssl.a | head -1) $(find /tmp/ssl-android -name libcrypto.a | head -1) -lm -lz -ldl -llog -o "$GITHUB_WORKSPACE/proj/app/src/main/jniLibs/arm64-v8a/libhdrdecode.so"
@@ -2269,7 +2291,8 @@ jobs:
           p=Path("proj/app/src/main/java/com/example/liteplayer/HdrAnalyser.kt")
           s=p.read_text()
           start=s.index("    private fun analyse(")
-          s=s[:start]+'''    private external fun nativeOpen(extra:ByteArray?):Long
+          s=s[:start]+'''    private external fun referencePixels(handle:Long,which:Int):IntArray?
+              private external fun nativeOpen(extra:ByteArray?):Long
               private external fun nativeFrame(handle:Long,packet:ByteArray):IntArray?
               private external fun nativeClose(handle:Long)
 
@@ -2314,6 +2337,7 @@ jobs:
                       var scenes=0
                       val spatial=DoubleArray(6); val extra=DoubleArray(13); var temporalScenes=0
                       val scenePeaks=mutableListOf<Double>()
+                      val gpuReports=ArrayList<String>(); var gpuFailed=false
                       val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
@@ -2324,6 +2348,15 @@ jobs:
                       val sampleTime=a[3].toLong()*1000000
                       seekLog.add((target/1000000).toString()+":"+a[3])
                       if(a[2]!=1 && a[2]!=2) continue
+                      if(scene in listOf(2,9,16) && !gpuFailed){
+                          runOnUiThread { report.text="V8 GPU comparison at position "+(scene+1)+" / 20" }
+                          try {
+                              val first=referencePixels(handle,0)
+                              val second=referencePixels(handle,1)
+                              if(first!=null && second!=null) gpuReports.add("Position "+a[3]+"s (paired frames): "+V8GpuProbe.compare(first,second))
+                              else gpuReports.add("Position "+a[3]+"s: unavailable (requires two 3840x2160 PQ frames)")
+                          } catch(e:Throwable){ gpuFailed=true; gpuReports.add("GPU comparison failed: "+e.javaClass.simpleName+": "+e.message) }
+                      }
                       for(q in 0 until 6) spatial[q]+=a[q+4]/1000.0
                       for(q in 3 until 13) extra[q]+=a[q+10]/1000.0
                       if(a[12]>0){temporalScenes++;extra[0]+=a[10]/1000.0;extra[1]+=a[11]/1000.0;extra[2]+=a[12]}
@@ -2359,31 +2392,255 @@ jobs:
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
                           "\\nSaturation: "+f(chroma/count)+"\\nTemporal flat residual code RMS / coverage / interval ms ("+temporalScenes+" pairs): "+(0..2).joinToString(" / "){f(extra[it]/maxOf(1,temporalScenes))}+"\\n1080p PQ-Y proxy RMSE base/enhanced, clamp excess, MAE base/enhanced: "+(3..7).joinToString(" / "){f(extra[it]/scenes)}+"\\n720p PQ-Y proxy same metrics: "+(8..12).joinToString(" / "){f(extra[it]/scenes)}+
-                          "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nPQ CPU round-trip (target nits:10-bit limited code:decoded nits): "+pqReport+"\\nFull-frame sampling; GPU/HDMI and physical EOTF unverified."
+                          "\\nNative Y code RMS D1/D2/D4/Laplacian/flat Laplacian/flat fraction: "+spatial.joinToString(" / "){f(it/maxOf(1,scenes))}+"\\nPQ CPU round-trip (target nits:10-bit limited code:decoded nits): "+pqReport+"\\nV8 actual temporal GPU shader comparison (three sampled pairs; controlled SDR input):\\n"+gpuReports.joinToString("\\n")+"\\nSource conversion, reconstruction and HDR expansion errors are combined. Native HDR passthrough, HDMI and physical EOTF unverified."
                   } finally { closeInput(handle) }
               }
           }
           '''
           p.write_text(s)
           PY
+      - name: Install V8 independent offscreen GPU reference comparison
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          for name in ("Temporal720.kt","Temporal1080.kt"):
+              p=root/name
+              s=p.read_text()
+              a="timestamp:Long,newFrame:Boolean)"
+              assert s.count(a)==1,(name,a)
+              s=s.replace(a,"timestamp:Long,newFrame:Boolean,probeInputFbo:Int=0,probeOutputFbo:Int=0)")
+              pat=r"begin\(capture,current\);[^\n]*\n[^\n]*;draw\(\)"
+              m=re.search(pat,s)
+              assert m,(name,"capture")
+              original=m.group(0)
+              s=s[:m.start()]+"""if(probeInputFbo!=0){
+                          G.glBindFramebuffer(G.GL_READ_FRAMEBUFFER,probeInputFbo)
+                          G.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER,current.fbo)
+                          G.glBlitFramebuffer(0,0,current.w,current.h,0,0,current.w,current.h,G.GL_COLOR_BUFFER_BIT,G.GL_NEAREST)
+                          G.glBindFramebuffer(G.GL_FRAMEBUFFER,0)
+                      }else{
+                          """+original+"""
+                      }"""+s[m.end():]
+              a="val out=targets[3+1-index]\n        G.glBindFramebuffer(G.GL_FRAMEBUFFER,0)"
+              assert s.count(a)==1,(name,a)
+              s=s.replace(a,"val out=targets[3+1-index]\n        G.glBindFramebuffer(G.GL_FRAMEBUFFER,probeOutputFbo)")
+              p.write_text(s)
+          PY
+          cat > proj/app/src/main/java/com/example/liteplayer/V8GpuProbe.kt <<'KOTLIN'
+          package com.example.liteplayer
+
+          import android.opengl.EGL14 as E
+          import android.opengl.GLES30 as G
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import kotlin.math.*
+
+          internal object V8GpuProbe {
+              private const val W=3840
+              private const val H=2160
+              private const val SAMPLE=4
+              private data class Target(val texture:Int,val fbo:Int,val w:Int,val h:Int)
+              private val vertex="""#version 300 es
+                  void main(){vec2 p=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));gl_Position=vec4(p*2.-1.,0.,1.);}
+              """
+              private val down="""#version 300 es
+                  precision highp float;precision highp int;
+                  uniform highp sampler2D src;
+                  uniform int scale,limited;
+                  out vec4 color;
+                  vec3 pq(vec3 x){
+                    vec3 p=pow(clamp(x,0.,1.),vec3(1./78.84375));
+                    return 10000.*pow(max(p-.8359375,0.)/(18.8515625-18.6875*p),vec3(1./.1593017578125));
+                  }
+                  vec3 linear709(ivec2 p){
+                    vec3 q=texelFetch(src,p,0).rgb*1023.;
+                    float y=limited==1?(q.r-64.)/876.:q.r/1023.;
+                    vec2 c=(q.gb-512.)/(limited==1?896.:1023.);
+                    vec3 rgb=pq(vec3(y+1.4746*c.y,y-.164553*c.x-.571353*c.y,y+1.8814*c.x));
+                    return mat3(1.660491,-.124550,-.018151,-.587641,1.132900,-.100579,-.072850,-.008349,1.118730)*rgb;
+                  }
+                  void main(){
+                    ivec2 base=ivec2(gl_FragCoord.xy)*scale;
+                    vec3 sum=vec3(0.);
+                    for(int j=0;j<3;j++)for(int i=0;i<3;i++)if(i<scale&&j<scale)sum+=linear709(base+ivec2(i,j));
+                    color=vec4(pow(clamp(sum/(float(scale*scale)*203.),0.,1.),vec3(1./2.4)),1.);
+                  }
+              """
+              private val sample="""#version 300 es
+                  precision highp float;precision highp int;
+                  uniform highp sampler2D src;out vec4 color;
+                  void main(){color=texelFetch(src,ivec2(gl_FragCoord.xy)*4,0);}
+              """
+              private fun checkGl(where:String){val e=G.glGetError();check(e==G.GL_NO_ERROR){where+" GL error 0x"+e.toString(16)}}
+              private fun program(fragment:String):Int {
+                  fun shader(kind:Int,source:String):Int{
+                      val id=G.glCreateShader(kind);G.glShaderSource(id,source);G.glCompileShader(id)
+                      val ok=IntArray(1);G.glGetShaderiv(id,G.GL_COMPILE_STATUS,ok,0)
+                      check(ok[0]==1){G.glGetShaderInfoLog(id)};return id
+                  }
+                  val v=shader(G.GL_VERTEX_SHADER,vertex);val f=shader(G.GL_FRAGMENT_SHADER,fragment)
+                  val p=G.glCreateProgram();G.glAttachShader(p,v);G.glAttachShader(p,f);G.glLinkProgram(p)
+                  G.glDeleteShader(v);G.glDeleteShader(f)
+                  val ok=IntArray(1);G.glGetProgramiv(p,G.GL_LINK_STATUS,ok,0)
+                  check(ok[0]==1){G.glGetProgramInfoLog(p)};return p
+              }
+              private fun target(w:Int,h:Int,format:Int,type:Int):Target{
+                  val a=IntArray(1);G.glGenTextures(1,a,0);val t=a[0]
+                  G.glBindTexture(G.GL_TEXTURE_2D,t)
+                  G.glTexParameteri(G.GL_TEXTURE_2D,G.GL_TEXTURE_MIN_FILTER,G.GL_NEAREST)
+                  G.glTexParameteri(G.GL_TEXTURE_2D,G.GL_TEXTURE_MAG_FILTER,G.GL_NEAREST)
+                  G.glTexParameteri(G.GL_TEXTURE_2D,G.GL_TEXTURE_WRAP_S,G.GL_CLAMP_TO_EDGE)
+                  G.glTexParameteri(G.GL_TEXTURE_2D,G.GL_TEXTURE_WRAP_T,G.GL_CLAMP_TO_EDGE)
+                  G.glTexImage2D(G.GL_TEXTURE_2D,0,format,w,h,0,G.GL_RGBA,type,null)
+                  G.glGenFramebuffers(1,a,0);G.glBindFramebuffer(G.GL_FRAMEBUFFER,a[0])
+                  G.glFramebufferTexture2D(G.GL_FRAMEBUFFER,G.GL_COLOR_ATTACHMENT0,G.GL_TEXTURE_2D,t,0)
+                  check(G.glCheckFramebufferStatus(G.GL_FRAMEBUFFER)==G.GL_FRAMEBUFFER_COMPLETE){"Incomplete probe framebuffer"}
+                  checkGl("allocate target");return Target(t,a[0],w,h)
+              }
+              private fun delete(t:Target){G.glDeleteFramebuffers(1,intArrayOf(t.fbo),0);G.glDeleteTextures(1,intArrayOf(t.texture),0)}
+              private fun draw(p:Int,t:Target,src:Int,scale:Int=0,limited:Int=0){
+                  G.glBindFramebuffer(G.GL_FRAMEBUFFER,t.fbo);G.glViewport(0,0,t.w,t.h)
+                  G.glUseProgram(p);G.glActiveTexture(G.GL_TEXTURE0);G.glBindTexture(G.GL_TEXTURE_2D,src)
+                  G.glUniform1i(G.glGetUniformLocation(p,"src"),0)
+                  if(scale>0){G.glUniform1i(G.glGetUniformLocation(p,"scale"),scale);G.glUniform1i(G.glGetUniformLocation(p,"limited"),limited)}
+                  G.glDrawArrays(G.GL_TRIANGLE_STRIP,0,4);checkGl("probe draw")
+              }
+              private val lut=DoubleArray(16385){i->
+                  val p=(i/16384.0).pow(1.0/78.84375)
+                  10000.0*(max(p-.8359375,0.0)/(18.8515625-18.6875*p)).pow(1.0/.1593017578125)
+              }
+              private fun pq(v:Double):Double{
+                  val x=v.coerceIn(0.0,1.0)*16384;val i=x.toInt()
+                  return if(i==16384)lut[i] else lut[i]+(lut[i+1]-lut[i])*(x-i)
+              }
+              private fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
+              private fun metrics(a:IntArray,read:java.nio.FloatBuffer):String{
+                  var n=0;var se=0.0;var rgbse=0.0;var meanRef=0.0;var meanOut=0.0
+                  var peakRef=0.0;var peakOut=0.0;var satDiff=0.0
+                  var black=0.0;var nb=0;var high=0.0;var nh=0
+                  var gradRef=0.0;var gradOut=0.0;var gradErr=0.0;var ng=0
+                  var refSq=0.0;var outSq=0.0
+                  val aboveR=DoubleArray(W/SAMPLE);val aboveO=DoubleArray(W/SAMPLE)
+                  fun sat(r:Double,g:Double,b:Double):Double{
+                      val hi=maxOf(r,g,b);return (hi-minOf(r,g,b))/max(hi,.000001)
+                  }
+                  for(y in 0 until H step SAMPLE){
+                      var lastR=0.0;var lastO=0.0
+                      for(x in 0 until W step SAMPLE){
+                          val raw=a[3+y*W+x];val yy=raw and 1023;val uu=(raw ushr 10) and 1023;val vv=(raw ushr 20) and 1023
+                          val l=if(a[2]==1)(yy-64)/876.0 else yy/1023.0
+                          val u=(uu-512)/(if(a[2]==1)896.0 else 1023.0);val v=(vv-512)/(if(a[2]==1)896.0 else 1023.0)
+                          val rr=pq(l+1.4746*v);val rg=pq(l-.164553*u-.571353*v);val rb=pq(l+1.8814*u)
+                          val cr=read.get().toDouble();val cg=read.get().toDouble();val cb=read.get().toDouble();read.get()
+                          check(cr.isFinite()&&cg.isFinite()&&cb.isFinite()){"Non-finite GPU output"}
+                          val or=pq(cr);val og=pq(cg);val ob=pq(cb)
+                          val ref=.2627*rr+.6780*rg+.0593*rb;val out=.2627*or+.6780*og+.0593*ob
+                          val d=out-ref;se+=d*d;rgbse+=(or-rr).pow(2)+(og-rg).pow(2)+(ob-rb).pow(2)
+                          meanRef+=ref;meanOut+=out;refSq+=ref*ref;outSq+=out*out
+                          peakRef=max(peakRef,ref);peakOut=max(peakOut,out)
+                          satDiff+=abs(sat(or,og,ob)-sat(rr,rg,rb))
+                          if(ref<=1.0){black+=abs(d);nb++};if(ref>=100.0){high+=abs(d);nh++}
+                          if(x>0){val r=ref-lastR;val o=out-lastO;gradRef+=abs(r);gradOut+=abs(o);gradErr+=abs(o-r);ng++}
+                          val col=x/SAMPLE
+                          if(y>0){val r=ref-aboveR[col];val o=out-aboveO[col];gradRef+=abs(r);gradOut+=abs(o);gradErr+=abs(o-r);ng++}
+                          aboveR[col]=ref;aboveO[col]=out;lastR=ref;lastO=out;n++
+                      }
+                  }
+                  val rmean=meanRef/n;val omean=meanOut/n
+                  val rmsR=sqrt(max(0.0,refSq/n-rmean*rmean));val rmsO=sqrt(max(0.0,outSq/n-omean*omean))
+                  return "luma/RGB RMSE nits "+f(sqrt(se/n))+"/"+f(sqrt(rgbse/(3.0*n)))+
+                      "; mean ref/out "+f(rmean)+"/"+f(omean)+"; contrast RMS ref/out "+f(rmsR)+"/"+f(rmsO)+
+                      "; peak ref/out "+f(peakRef)+"/"+f(peakOut)+
+                      "; black MAE "+(if(nb>0)f(black/nb) else "NA")+" (n="+nb+")"+
+                      "; highlight MAE "+(if(nh>0)f(high/nh) else "NA")+" (n="+nh+")"+
+                      "; saturation MAE "+f(satDiff/n)+"; gradient ref/out/MAE "+f(gradRef/ng)+"/"+f(gradOut/ng)+"/"+f(gradErr/ng)
+              }
+              fun compare(first:IntArray,second:IntArray):String{
+                  check(first.size==W*H+3&&second.size==first.size&&first[0]==W&&first[1]==H&&second[0]==W&&second[1]==H&&first[2]==second[2])
+                  val display=E.eglGetDisplay(E.EGL_DEFAULT_DISPLAY)
+                  check(display!=E.EGL_NO_DISPLAY&&E.eglInitialize(display,IntArray(1),0,IntArray(1),0)){"EGL initialize"}
+                  val attrs=intArrayOf(E.EGL_SURFACE_TYPE,E.EGL_PBUFFER_BIT,E.EGL_RENDERABLE_TYPE,0x40,E.EGL_RED_SIZE,8,E.EGL_GREEN_SIZE,8,E.EGL_BLUE_SIZE,8,E.EGL_NONE)
+                  val configs=arrayOfNulls<android.opengl.EGLConfig>(1);val num=IntArray(1)
+                  var context=E.EGL_NO_CONTEXT;var surface=E.EGL_NO_SURFACE
+                  val oldProfile=ShiningPresentation.enhanced
+                  try{
+                      check(E.eglChooseConfig(display,attrs,0,configs,0,1,num,0)&&num[0]>0){"EGL ES3 config"}
+                      val config=configs[0]!!
+                      context=E.eglCreateContext(display,config,E.EGL_NO_CONTEXT,intArrayOf(E.EGL_CONTEXT_CLIENT_VERSION,3,E.EGL_NONE),0)
+                      surface=E.eglCreatePbufferSurface(display,config,intArrayOf(E.EGL_WIDTH,1,E.EGL_HEIGHT,1,E.EGL_NONE),0)
+                      check(context!=E.EGL_NO_CONTEXT&&surface!=E.EGL_NO_SURFACE&&E.eglMakeCurrent(display,surface,surface,context)){"EGL offscreen context"}
+                      val downProgram=program(down);val sampleProgram=program(sample)
+                      val raw=target(W,H,G.GL_RGB10_A2,G.GL_UNSIGNED_INT_2_10_10_10_REV)
+                      val output=target(W,H,G.GL_RGBA16F,G.GL_HALF_FLOAT)
+                      val sampled=target(W/SAMPLE,H/SAMPLE,G.GL_RGBA16F,G.GL_HALF_FLOAT)
+                      val upload=ByteBuffer.allocateDirect(W*H*4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                      val read=ByteBuffer.allocateDirect(W/SAMPLE*(H/SAMPLE)*16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                      val results=ArrayList<String>()
+                      fun load(a:IntArray,t:Target,scale:Int){
+                          upload.clear();upload.put(a,3,W*H);upload.flip()
+                          G.glBindTexture(G.GL_TEXTURE_2D,raw.texture)
+                          G.glTexSubImage2D(G.GL_TEXTURE_2D,0,0,0,W,H,G.GL_RGBA,G.GL_UNSIGNED_INT_2_10_10_10_REV,upload)
+                          checkGl("native code upload")
+                          draw(downProgram,t,raw.texture,scale,if(a[2]==1)1 else 0)
+                      }
+                      for(scale in intArrayOf(2,3)){
+                          val lowA=target(W/scale,H/scale,G.GL_RGBA8,G.GL_UNSIGNED_BYTE)
+                          val lowB=target(W/scale,H/scale,G.GL_RGBA8,G.GL_UNSIGNED_BYTE)
+                          load(first,lowA,scale);load(second,lowB,scale)
+                          for(enhanced in listOf(false,true)){
+                              ShiningPresentation.enhanced=enhanced
+                              if(scale==2){
+                                  val renderer=Temporal1080(true)
+                                  try{
+                                      renderer.render(0,FloatArray(16),W,H,1000000000L,true,lowA.fbo,output.fbo)
+                                      renderer.render(0,FloatArray(16),W,H,1041700000L,true,lowB.fbo,output.fbo)
+                                  }finally{renderer.close()}
+                              }else{
+                                  val renderer=Temporal720(true)
+                                  try{
+                                      renderer.render(0,FloatArray(16),W,H,1000000000L,true,lowA.fbo,output.fbo)
+                                      renderer.render(0,FloatArray(16),W,H,1041700000L,true,lowB.fbo,output.fbo)
+                                  }finally{renderer.close()}
+                              }
+                              draw(sampleProgram,sampled,output.texture)
+                              read.clear();G.glReadPixels(0,0,sampled.w,sampled.h,G.GL_RGBA,G.GL_FLOAT,read)
+                              checkGl("FP16 sample readback");read.rewind()
+                              results.add((H/scale).toString()+"p "+(if(enhanced)"Enhanced" else "Faithful")+": "+metrics(second,read))
+                          }
+                          delete(lowA);delete(lowB)
+                      }
+                      delete(raw);delete(output);delete(sampled);G.glDeleteProgram(downProgram);G.glDeleteProgram(sampleProgram)
+                      return "\n"+results.joinToString("\n")
+                  }finally{
+                      ShiningPresentation.enhanced=oldProfile
+                      E.eglMakeCurrent(display,E.EGL_NO_SURFACE,E.EGL_NO_SURFACE,E.EGL_NO_CONTEXT)
+                      if(surface!=E.EGL_NO_SURFACE)E.eglDestroySurface(display,surface)
+                      if(context!=E.EGL_NO_CONTEXT)E.eglDestroyContext(display,context)
+                      E.eglTerminate(display)
+                  }
+              }
+          }
+          KOTLIN
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V7.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V8.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser-V7.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V7.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V7.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V8.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V8.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V8.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: HDR-Analyser-APK
-          path: dist/HdrAnalyser-V7.apk
+          path: dist/HdrAnalyser-V8.apk
