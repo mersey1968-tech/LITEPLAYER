@@ -1906,7 +1906,16 @@ jobs:
               for filt in list(activity.findall("intent-filter")):
                   if any(a.get(ns+"name")=="android.intent.action.MAIN" for a in filt.findall("action")):
                       activity.remove(filt)
+              for filt in list(activity.findall("intent-filter")):
+                  if any(a.get(ns+"name")=="android.intent.action.VIEW" for a in filt.findall("action")):
+                      activity.remove(filt)
               if activity.get(ns+"name")=="com.example.liteplayer.HdrAnalyser":
+                  for scheme in ("http","https","content","file"):
+                      filt=ET.SubElement(activity,"intent-filter")
+                      ET.SubElement(filt,"action",{ns+"name":"android.intent.action.VIEW"})
+                      ET.SubElement(filt,"category",{ns+"name":"android.intent.category.DEFAULT"})
+                      ET.SubElement(filt,"data",{ns+"scheme":scheme})
+                      ET.SubElement(filt,"data",{ns+"mimeType":"video/*"})
                   filt=ET.SubElement(activity,"intent-filter")
                   ET.SubElement(filt,"action",{ns+"name":"android.intent.action.MAIN"})
                   ET.SubElement(filt,"category",{ns+"name":"android.intent.category.LEANBACK_LAUNCHER"})
@@ -1934,22 +1943,36 @@ jobs:
                   } }
                   report=TextView(this).apply { textSize=20f; text="Independent HDR sample probe. No playback changes." }
                   box.addView(pick); box.addView(report); setContentView(ScrollView(this).apply { addView(box) })
+                  if(intent.action==Intent.ACTION_VIEW) {
+                      val uri=intent.data
+                      if(uri!=null) begin(uri,intent) else report.text="External player intent contains no media URI."
+                  }
               }
               override fun onActivityResult(request:Int,result:Int,data:Intent?) {
                   super.onActivityResult(request,result,data)
                   val uri=data?.data ?: return
                   if(request!=71 || result!=RESULT_OK) return
+                  begin(uri,data)
+              }
+              private fun begin(uri:android.net.Uri, source:Intent?) {
                   report.text="Analysing..."
+                  val headers=HashMap<String,String>()
+                  for(key in listOf("headers","httpHeaders","android.media.intent.extra.HTTP_HEADERS")) {
+                      val raw=source?.extras?.get(key)
+                      if(raw is Bundle) for(k in raw.keySet()) raw.getString(k)?.let { headers[k]=it }
+                      if(raw is Map<*,*>) for((k,v) in raw) if(k is String && v is String) headers[k]=v
+                      if(raw is Array<*>) { var i=0; while(i+1<raw.size) { val k=raw[i]; val v=raw[i+1]; if(k is String && v is String) headers[k]=v; i+=2 } }
+                  }
                   Thread {
-                      val resultText=try { analyse(uri) } catch(e:Exception) { "Analysis unavailable: "+e.toString() }
+                      val resultText=try { analyse(uri,headers) } catch(e:Exception) { "Analysis unavailable: "+e.javaClass.simpleName }
                       runOnUiThread { report.text=resultText }
                   }.start()
               }
-              private fun analyse(uri:android.net.Uri):String {
+              private fun analyse(uri:android.net.Uri, headers:Map<String,String>):String {
                   val ex=MediaExtractor()
                   var codec:MediaCodec?=null
                   try {
-                      ex.setDataSource(this,uri,null)
+                      if(uri.scheme=="http" || uri.scheme=="https") ex.setDataSource(uri.toString(),headers) else ex.setDataSource(this,uri,headers)
                       val track=(0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true }
                       ex.selectTrack(track)
                       val fmt=ex.getTrackFormat(track)
