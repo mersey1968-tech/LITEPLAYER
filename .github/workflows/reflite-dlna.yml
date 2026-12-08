@@ -1757,7 +1757,7 @@ jobs:
           # not transient track metadata gaps.
           a="        val activePlayer = player\n        if (!referenceScalerEnabled"
           once(a,"        val activePlayer = player\n        if ((!referenceScalerEnabled && !hdrSwitchBusy) || activePlayer == null) {\n            cinemaGateEpoch++\n            cinemaPendingPlayer = null\n            cinemaGatePassed = false\n        }\n        if (!referenceScalerEnabled")
-          # Keep instant taps. Accumulate repeat events against a virtual target,
+          # Commit taps on key-up. Accumulate all held events against a virtual target,
           # show the original seek indicator, and commit only when the hold ends.
           once("private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN","""private var lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN
               private var heldSeekPlayer: ExoPlayer? = null
@@ -1776,21 +1776,17 @@ jobs:
                   }
               }""")
           once("            seekRelative(seconds)\n            lastRemoteSeekAt = now","""            val active = player ?: return
-                      if (repeatCount == 0 || keyCode != lastRemoteSeekKey) {
-                          finishHeldSeek()
-                          seekRelative(seconds)
-                      } else {
-                          val duration = active.duration.takeIf { it > 0 && it != C.TIME_UNSET }
-                          val base = if (heldSeekPlayer === active && heldSeekTarget >= 0L) heldSeekTarget
-                              else lastRemoteTarget.takeIf { it >= 0L } ?: active.currentPosition
-                          val target = (base + seconds * 1000L).coerceAtLeast(0L)
-                              .let { if (duration != null) it.coerceAtMost(duration) else it }
-                          heldSeekPlayer = active
-                          heldSeekTarget = target
-                          showSeekFeedback(target,duration)
-                          playerView.removeCallbacks(commitHeldSeek)
-                          playerView.postDelayed(commitHeldSeek,350L)
-                      }
+                      if (keyCode != lastRemoteSeekKey && heldSeekPlayer != null) finishHeldSeek()
+                      val duration = active.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                      val base = if (heldSeekPlayer === active && heldSeekTarget >= 0L) heldSeekTarget
+                          else active.currentPosition
+                      val target = (base + seconds * 1000L).coerceAtLeast(0L)
+                          .let { if (duration != null) it.coerceAtMost(duration) else it }
+                      heldSeekPlayer = active
+                      heldSeekTarget = target
+                      showSeekFeedback(target,duration)
+                      playerView.removeCallbacks(commitHeldSeek)
+                      playerView.postDelayed(commitHeldSeek,1200L)
                       lastRemoteSeekAt = now""")
           once("                    lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n                    true // Avoid","                    finishHeldSeek()\n                    lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n                    true // Avoid")
           once("            lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n            if (controlPanel","            finishHeldSeek()\n            lastRemoteSeekKey = KeyEvent.KEYCODE_UNKNOWN\n            if (controlPanel")
@@ -1970,18 +1966,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V9.1.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V9.2.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V9.1.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V9.1.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V9.1.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V9.2.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V9.2.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V9.2.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V9.1-APK
-          path: dist/Shining-V9.1.apk
+          name: Shining-V9.2-APK
+          path: dist/Shining-V9.2.apk
