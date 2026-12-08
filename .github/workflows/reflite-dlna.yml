@@ -1,7 +1,7 @@
 name: Reflite Shining
 on:
   push:
-    branches: [shining-reference-eotf]
+    branches: [shining.rem]
   workflow_dispatch:
 jobs:
   build:
@@ -1818,7 +1818,7 @@ jobs:
               s=once(s,"uniform sampler2D cur,old,flow,history;uniform float ready;","uniform sampler2D cur,old,flow,history;uniform float ready;uniform float detailExtra;")
               s=once(s,"lum+"+base+"*detail","lum+("+base+"+"+delta+"*detailExtra)*detail")
               s=once(s,'private val shiningLocation=G.glGetUniformLocation(present,"enhanced")','private val shiningLocation=G.glGetUniformLocation(present,"enhanced")\n    private val shiningDetailLocation=G.glGetUniformLocation(reconstruct,"detailExtra")')
-              s,n=re.subn(r'(G\.glUniform1f\((?:readyLocation|G\.glGetUniformLocation\(reconstruct,"ready"\)),if\(ready\)1f else 0f\))\s*;\s*draw\(\)',r'\1;G.glUniform1f(shiningDetailLocation,if(ShiningPresentation.enhanced)1f else 0f);draw()',s)
+              s,n=re.subn(r'(G\.glUniform1f\((?:readyLocation|G\.glGetUniformLocation\(reconstruct,"ready"\)),if\(ready\)1f else 0f\))\s*;\s*draw\(\)',r'\1;G.glUniform1f(shiningDetailLocation,0f);draw()',s)
               assert n==1,(name,n)
               p.write_text(s)
           p=root/"FsrcnnxPipeline.kt"
@@ -1827,7 +1827,7 @@ jobs:
           s=once(s,"uShiningEnhanced*(.16*chroma+vec3(.32*tone","uShiningEnhanced*(0.0*chroma+vec3(0.0*tone")
           # Fallback retains existing detail protection and adds only a small
           # bounded enhancement to its existing texture-gated microcontrast.
-          s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0+.08*uShiningEnhanced)*textureMask*edgeMask*toneMask',s)
+          s,n=re.subn(r'finalY\s*\+\s*microBoost\s*\*\s*textureMask\s*\*\s*edgeMask\s*\*\s*toneMask','finalY+microBoost*(1.0)*textureMask*edgeMask*toneMask',s)
           if n!=1: print("Fallback extra detail not applied; existing reconstruction retained",n)
           p.write_text(s)
           PY
@@ -1873,10 +1873,10 @@ jobs:
               new=f"""if ({u}>.5) {{
                   float t=clamp({y},0.,1.);
                   float spread=max(max({v}.r,{v}.g),{v}.b)-min(min({v}.r,{v}.g),{v}.b);
-                  float strength=.18*(1.-smoothstep(.18,.65,spread));
+                  float strength=.10*(1.-smoothstep(.18,.65,spread));
                   float target=clamp(t+strength*t*(1.-t)*(2.*t-1.)*smoothstep(.015,.10,t),0.,1.);
                   vec3 c={v}-vec3(t);
-                  float sat=1.+.08*(1.-smoothstep(.12,.48,spread))*smoothstep(.04,.18,t)*(1.-smoothstep(.75,.98,t));
+                  float sat=1.+.04*(1.-smoothstep(.12,.48,spread))*smoothstep(.04,.18,t)*(1.-smoothstep(.75,.98,t));
                   float hi=max(max(c.r,c.g),c.b);
                   float low=-min(min(c.r,c.g),c.b);
                   float safe=min((1.-target)/max(hi,.00001),target/max(low,.00001));
@@ -1891,18 +1891,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/shining.rem.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/shining.rem.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/shining.rem.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/shining.rem.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-APK
-          path: dist/Shining.apk
+          name: Shining-rem-APK
+          path: dist/shining.rem.apk
