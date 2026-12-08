@@ -1,7 +1,7 @@
 name: Reflite Shining
 on:
   push:
-    branches: [shining-reference-eotf]
+    branches: [shining-hdr-analyser]
   workflow_dispatch:
 jobs:
   build:
@@ -1885,24 +1885,123 @@ jobs:
               s=s.replace(old,new)
               p.write_text(s)
           PY
+      - name: Install independent HDR reference analyser
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          g=Path("proj/app/build.gradle.kts")
+          g.write_text(re.sub(r'applicationId\s*=\s*"[^"]+"','applicationId = "com.example.reflite.hdranalyser"',g.read_text(),count=1))
+          m=Path("proj/app/src/main/AndroidManifest.xml")
+          s=m.read_text()
+          s=s.replace("</application>",'<activity android:name="com.example.liteplayer.HdrAnalyser" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter></activity></application>')
+          m.write_text(s)
+          PY
+          cat > proj/app/src/main/java/com/example/liteplayer/HdrAnalyser.kt <<'KOTLIN'
+          package com.example.liteplayer
+          import android.app.Activity
+          import android.os.Bundle
+          import android.content.Intent
+          import android.media.*
+          import android.widget.*
+          import android.graphics.ImageFormat
+          import kotlin.math.pow
+          class HdrAnalyser : Activity() {
+              private lateinit var report: TextView
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(32,24,32,24) }
+                  val pick=Button(this).apply { text="Select local HDR reference video"; setOnClickListener {
+                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="video/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 71)
+                  } }
+                  report=TextView(this).apply { textSize=20f; text="Independent HDR sample probe. No playback changes." }
+                  box.addView(pick); box.addView(report); setContentView(box)
+              }
+              override fun onActivityResult(request:Int,result:Int,data:Intent?) {
+                  super.onActivityResult(request,result,data)
+                  val uri=data?.data ?: return
+                  if(request!=71 || result!=RESULT_OK) return
+                  report.text="Analysing..."
+                  Thread {
+                      val resultText=try { analyse(uri) } catch(e:Exception) { "Analysis unavailable: "+e.toString() }
+                      runOnUiThread { report.text=resultText }
+                  }.start()
+              }
+              private fun analyse(uri:android.net.Uri):String {
+                  val ex=MediaExtractor()
+                  var codec:MediaCodec?=null
+                  try {
+                      ex.setDataSource(this,uri,null)
+                      val track=(0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true }
+                      ex.selectTrack(track)
+                      val fmt=ex.getTrackFormat(track)
+                      val transfer=if(fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
+                      val range=if(fmt.containsKey(MediaFormat.KEY_COLOR_RANGE)) fmt.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
+                      if(transfer!=6) return "Source is not signalled ST2084 PQ. Transfer: "+transfer
+                      val mime=fmt.getString(MediaFormat.KEY_MIME)!!
+                      val c=MediaCodec.createDecoderByType(mime); codec=c
+                      fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,54)
+                      c.configure(fmt,null,null,0); c.start()
+                      val info=MediaCodec.BufferInfo()
+                      val hist=LongArray(1024)
+                      var frames=0; var total=0L; var eos=false
+                      val deadline=android.os.SystemClock.elapsedRealtime()+120000
+                      while(frames<120 && android.os.SystemClock.elapsedRealtime()<deadline) {
+                          if(!eos) {
+                              val i=c.dequeueInputBuffer(10000)
+                              if(i>=0) {
+                                  val b=c.getInputBuffer(i)!!
+                                  val n=ex.readSampleData(b,0)
+                                  if(n<0) { c.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM); eos=true }
+                                  else { c.queueInputBuffer(i,0,n,ex.sampleTime,0); ex.advance() }
+                              }
+                          }
+                          val o=c.dequeueOutputBuffer(info,10000)
+                          if(o>=0) {
+                              val end=info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM !=0
+                              val im=c.getOutputImage(o)
+                              if(im!=null) {
+                                  im.use { image ->
+                                      if(image.format!=54) return "Decoder did not expose P010. Image format: "+image.format
+                                      val p=image.planes[0]
+                                      val b=p.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                      val crop=image.cropRect
+                                      for(y in crop.top until crop.bottom step 8) for(x in crop.left until crop.right step 8) {
+                                          val off=y*p.rowStride+x*p.pixelStride
+                                          if(off+1<b.limit()) { val v=(b.getShort(off).toInt() and 65535) ushr 6; hist[v]++; total++ }
+                                      }
+                                      frames++
+                                  }
+                              }
+                              c.releaseOutputBuffer(o,false)
+                              if(end) break
+                          }
+                      }
+                      if(total==0L) return "No readable P010 samples. Decoder: "+c.name
+                      fun pct(q:Double):Int { var n=0L; for(i in hist.indices) { n+=hist[i]; if(n>=total*q) return i }; return 1023 }
+                      return "P010 luma code probe (not RGB luminance)\nDecoder: "+c.name+"\nPQ transfer: "+transfer+"  Range: "+range+"\nFrames: "+frames+"  Samples: "+total+"\nP01 / P05 / P50 / P95 / P99:\n"+listOf(.01,.05,.5,.95,.99).joinToString(" / "){pct(it).toString()}+"\nOccupied codes: "+hist.count{it>0}+"\nMin / max: "+hist.indexOfFirst{it>0}+" / "+hist.indexOfLast{it>0}+"\nNo physical EOTF or reconstruction match claimed."
+                  } finally { try { codec?.release() } finally { ex.release() } }
+              }
+          }
+          KOTLIN
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-APK
-          path: dist/Shining.apk
+          name: HDR-Analyser-APK
+          path: dist/HdrAnalyser.apk
