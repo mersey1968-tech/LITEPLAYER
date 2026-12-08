@@ -1860,6 +1860,31 @@ jobs:
               s=s.replace(old,"if(detailExtra>.5 && lum<.08) result=max(result,mix(lo,result,smoothstep(.02,.08,lum)));\n            "+old)
               p.write_text(s)
           PY
+      - name: Adaptive reference remaster presentation only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          for name,u,v,y in [("Temporal720.kt","enhanced","rgb","Y"),("Temporal1080.kt","enhanced","rgb","Y"),("FsrcnnxPipeline.kt","uShiningEnhanced","reconstructed","tone")]:
+              p=root/name
+              s=p.read_text()
+              old=f"{v}=clamp({v}+{u}*(0.0*chroma+vec3(0.0*{y}*(1.-{y})*(2.*{y}-1.))),0.,1.);"
+              assert s.count(old)==1,(name,s.count(old))
+              new=f"""if ({u}>.5) {{
+                  float t=clamp({y},0.,1.);
+                  float spread=max(max({v}.r,{v}.g),{v}.b)-min(min({v}.r,{v}.g),{v}.b);
+                  float strength=.18*(1.-smoothstep(.18,.65,spread));
+                  float target=clamp(t+strength*t*(1.-t)*(2.*t-1.)*smoothstep(.015,.10,t),0.,1.);
+                  vec3 c={v}-vec3(t);
+                  float sat=1.+.08*(1.-smoothstep(.12,.48,spread))*smoothstep(.04,.18,t)*(1.-smoothstep(.75,.98,t));
+                  float hi=max(max(c.r,c.g),c.b);
+                  float low=-min(min(c.r,c.g),c.b);
+                  float safe=min((1.-target)/max(hi,.00001),target/max(low,.00001));
+                  {v}=clamp(vec3(target)+c*min(sat,safe),0.,1.);
+              }}"""
+              s=s.replace(old,new)
+              p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
