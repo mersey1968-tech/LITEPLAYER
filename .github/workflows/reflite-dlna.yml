@@ -2021,24 +2021,64 @@ jobs:
               p.write_text(s)
           print("Shining144: 100001 monotonic points and 7 knot assertions passed. Peak neutral white",evaluate(100.))
           PY
+      - name: Repair 1080p display readiness retry without changing picture processing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("proj/app/src/main/java/com/example/liteplayer/MainActivity.kt")
+          s=p.read_text()
+          start=s.index("val gateEpoch = ++cinemaGateEpoch")
+          end=s.index("h.post(waitForMode)",start)
+          g=s[start:end]
+          def sub(a,b):
+              global g
+              g,n=re.subn(a,lambda _:b,g)
+              assert n==1,(a,n)
+          sub(r'var lastModeRequest = 0L','var lastModeRequest = 0L\n                    var reportedDelay = false\n                    var stableModeId = -1')
+          sub(r'val hz = window\.decorView\.display\?\.refreshRate','val display = window.decorView.display\n                            val mode = display?.mode\n                            val hz = mode?.refreshRate')
+          sub(r'lastFrameRateSurface = null\s+applyFrameRate\(\)', '''// A valid native Surface is not required for a window mode request.
+                                    // applyFrameRate itself can return early if the Surface is invalid.
+                                    pickDisplayMode(fps)
+                                    lastFrameRateSurface = null
+                                    applyFrameRate()
+                                    recordAfrRequest(fps)''')
+          sub(r'if \(stableSince == 0L\) stableSince = now','if (stableSince == 0L || stableModeId != mode?.modeId) {\n                                        stableSince = now\n                                        stableModeId = mode?.modeId ?: -1\n                                    }')
+          sub(r'if \(now < deadline\) h\.postDelayed\(this, 100L\)\s*else \{\s*cinemaPendingPlayer = null\s*referenceScalerEnabled = false\s*Toast\.makeText\(this@MainActivity, "1080p upscaling deferred: display not ready", Toast\.LENGTH_SHORT\)\.show\(\)\s*\}', '''if (now >= deadline && !reportedDelay) {
+                                reportedDelay = true
+                                val requestedHz = afrRequestedHz
+                                val message = "1080p waiting for display: source " + (fps ?: 0f) +
+                                    " fps, actual " + (hz ?: 0f) + " Hz, requested " + requestedHz + " Hz"
+                                android.util.Log.w("Reflite AFR", message)
+                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                            }
+                            // Leave native playback running and retry until the user
+                            // disables the scaler, leaves this item, or cadence is confirmed.
+                            // Poll slowly while waiting, but retain the 500ms stability gate.
+                            h.postDelayed(this, if (now >= deadline && stableSince == 0L) 1000L else 100L)''')
+          sub(r'if \(player !== activePlayer \|\| !referenceScalerEnabled \|\| isFinishing \|\|','if (player !== activePlayer || !referenceScalerEnabled || isFinishing || isDestroyed ||')
+          s=s[:start]+g+s[end:]
+          p.write_text(s)
+          print("1080p readiness: independent window mode request, stable mode ID, retry with fps/Hz diagnostic; renderer unchanged.")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V10.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V10.1.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Calibrated-V10.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V10.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V10.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-Calibrated-V10.1.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V10.1.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V10.1.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V9.2-APK
-          path: dist/Shining-Calibrated-V10.apk
+          name: Shining-Calibrated-V10.1-APK
+          path: dist/Shining-Calibrated-V10.1.apk
