@@ -2206,19 +2206,17 @@ jobs:
           s=s[:start]+'''    private external fun nativeOpen(extra:ByteArray?):Long
               private external fun nativeFrame(handle:Long,packet:ByteArray):IntArray?
               private external fun nativeClose(handle:Long)
+              private external fun openInput(url:String,headers:String):Long
+              private external fun inputDuration(handle:Long):Long
+              private external fun seekFrame(handle:Long,target:Long):IntArray?
+              private external fun closeInput(handle:Long)
               private fun analyse(uri:android.net.Uri, headers:Map<String,String>):String {
                   System.loadLibrary("hdrdecode")
-                  val ex=MediaExtractor()
-                  var handle=0L
+                  if(uri.scheme!="http") return "Native test currently supports HTTP only"
+                  runOnUiThread { report.text="Opening native HTTP input" }
+                  val handle=openInput(uri.toString(),headers.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"})
+                  if(handle==0L) return "Native HTTP open failed"
                   try {
-                      if(uri.scheme=="http" || uri.scheme=="https") ex.setDataSource(uri.toString(),headers) else ex.setDataSource(this,uri,headers)
-                      val t=(0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)=="video/hevc" }
-                      ex.selectTrack(t)
-                      val fmt=ex.getTrackFormat(t)
-                      val extra=fmt.getByteBuffer("csd-0")?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
-                      handle=nativeOpen(extra)
-                      if(handle==0L) return "FFmpeg HEVC initialization failed"
-                      val buf=java.nio.ByteBuffer.allocate(32*1024*1024)
                       val hist=LongArray(1001)
                       var count=0L; var frames=0; var sum=0.0; var sq=0.0; var chroma=0.0
                       var edge=0.0; var local=0.0; var pairs=0L; var temporal=0.0; var tp=0L
