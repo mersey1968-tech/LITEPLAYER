@@ -1990,6 +1990,42 @@ jobs:
           for x,y in [(0.,0.),(.016,.026),(.057,.089),(4.260,5.501),(36.844,91.897),(74.336,199.447),(97.628,255.448)]:
               assert abs(evaluate(x)-y)<1e-6,(x,y,evaluate(x))
           assert 261.14<evaluate(100.)<261.16
+          # V11: add a fixed quadratic highlight expansion above the SDR P99
+          # calibration knot. Zero value and slope at the knee preserve the
+          # lower curve exactly and avoid a discontinuity in highlight contrast.
+          # 400 nits is an experimental neutral-white target, not recovered
+          # clipped source information or a per-channel ceiling.
+          knee=74.336
+          span=100.-knee
+          delta=400.-evaluate(100.)
+          base=segments[:]
+          def base_value(x):
+              lo,hi,a,b,c,d=next(z for z in base if x<=z[1]+1e-10)
+              t=(x-lo)/(hi-lo)
+              return ((a*t+b)*t+c)*t+d
+          segments=[
+              (lo,hi,a,b+delta*((hi-lo)/span)**2,
+               c+2*delta*(lo-knee)*(hi-lo)/span**2,
+               d+delta*((lo-knee)/span)**2) if lo>=knee else (lo,hi,a,b,c,d)
+              for lo,hi,a,b,c,d in base
+          ]
+          previous=-1.
+          for i in range(100001):
+              x=i/1000.
+              y=evaluate(x)
+              assert math.isfinite(y) and y>=previous-1e-8,(i,y,previous)
+              if x<=knee:
+                  assert y==base_value(x),(x,y,base_value(x))
+              else:
+                  assert abs(y-(base_value(x)+delta*((x-knee)/span)**2))<1e-6
+              previous=y
+          assert abs(evaluate(knee)-199.447)<1e-6
+          assert abs(evaluate(100.)-400.)<1e-6
+          # Test value and first derivative continuity at every joint.
+          for left,right in zip(segments,segments[1:]):
+              lo,hi,a,b,c,d=left
+              assert abs(a+b+c+d-right[5])<1e-6
+              assert abs((3*a+2*b+c)/(hi-lo)-right[4]/(right[1]-right[0]))<1e-5
           def num(v): return format(v,'.12f')
           lines=['float shining144Nits(float x) {','    float t;']
           for i,(lo,hi,a,b,c,d) in enumerate(segments):
@@ -2019,7 +2055,7 @@ jobs:
               s,n=re.subn(pattern,lambda _: 'if ('+u+'>.5 && '+gate+') {\n                  float t=clamp(',s)
               assert n==1,(name,'old remaster',n)
               p.write_text(s)
-          print("Shining144: 100001 monotonic points and 7 knot assertions passed. Peak neutral white",evaluate(100.))
+          print("Shining V11: base knots, 100001 monotonic points, unchanged lower curve, continuous slopes. Peak neutral white",evaluate(100.))
           PY
       - name: Repair 1080p display readiness retry without changing picture processing
         run: |
@@ -2135,18 +2171,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V10.2.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V11.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Calibrated-V10.2.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V10.2.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V10.2.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-Calibrated-V11.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V11.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V11.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-Calibrated-V10.2-APK
-          path: dist/Shining-Calibrated-V10.2.apk
+          name: Shining-Calibrated-V11-APK
+          path: dist/Shining-Calibrated-V11.apk
