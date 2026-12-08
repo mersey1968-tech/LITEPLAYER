@@ -1997,7 +1997,7 @@ jobs:
                           return 10000.0*(kotlin.math.max(p-0.8359375,0.0)/(18.8515625-18.6875*p)).pow(1.0/0.1593017578125)
                       }
                       val deadline=android.os.SystemClock.elapsedRealtime()+120000
-                      while(sceneFrames<6 && android.os.SystemClock.elapsedRealtime()<deadline) {
+                      while(sceneFrames<6 && packets<240 && android.os.SystemClock.elapsedRealtime()<deadline) {
                           if(!eos) {
                               val i=c.dequeueInputBuffer(10000)
                               if(i>=0) {
@@ -2180,14 +2180,19 @@ jobs:
                       if(handle!=0L) nativeClose(handle)
                       handle=nativeOpen(extra)
                       if(handle==0L) return "Decoder reset failed"
+                      runOnUiThread { report.text="Seeking position "+(scene+1)+" / 20" }
                       ex.seekTo((duration*(.04+.92*scene/19.0)).toLong(),MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                      runOnUiThread { report.text="Seek returned; decoding position "+(scene+1)+" / 20" }
                       prev=DoubleArray(0)
                       var sceneFrames=0; val before=sum; val beforeCount=count
                       runOnUiThread { report.text="Analysing position "+(scene+1)+" / 20" }
-                      val deadline=android.os.SystemClock.elapsedRealtime()+90000
+                      val deadline=android.os.SystemClock.elapsedRealtime()+30000
+                      var packets=0
                       while(frames<120 && android.os.SystemClock.elapsedRealtime()<deadline) {
                           buf.clear()
                           val n=ex.readSampleData(buf,0)
+                          packets++
+                          if(packets%10==0) { val msg="Position "+(scene+1)+" / 20; packets "+packets+"; accepted "+sceneFrames; runOnUiThread { report.text=msg } }
                           if(n<0) break
                           val packet=ByteArray(n); buf.position(0); buf.get(packet); ex.advance()
                           val a=nativeFrame(handle,packet) ?: continue
