@@ -2431,7 +2431,7 @@ jobs:
           cat > proj/app/src/main/java/com/example/liteplayer/V8GpuProbe.kt <<'KOTLIN'
           package com.example.liteplayer
 
-          import android.opengl.EGL14 as E
+          import android.opengl.EGL14
           import android.opengl.GLES30 as G
           import java.nio.ByteBuffer
           import java.nio.ByteOrder
@@ -2559,18 +2559,18 @@ jobs:
               }
               fun compare(first:IntArray,second:IntArray):String{
                   check(first.size==W*H+3&&second.size==first.size&&first[0]==W&&first[1]==H&&second[0]==W&&second[1]==H&&first[2]==second[2])
-                  val display=E.eglGetDisplay(E.EGL_DEFAULT_DISPLAY)
-                  check(display!=E.EGL_NO_DISPLAY&&E.eglInitialize(display,IntArray(1),0,IntArray(1),0)){"EGL initialize"}
-                  val attrs=intArrayOf(E.EGL_SURFACE_TYPE,E.EGL_PBUFFER_BIT,E.EGL_RENDERABLE_TYPE,0x40,E.EGL_RED_SIZE,8,E.EGL_GREEN_SIZE,8,E.EGL_BLUE_SIZE,8,E.EGL_NONE)
+                  val display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                  check(display!=EGL14.EGL_NO_DISPLAY&&EGL14.eglInitialize(display,IntArray(1),0,IntArray(1),0)){"EGL initialize"}
+                  val attrs=intArrayOf(EGL14.EGL_SURFACE_TYPE,EGL14.EGL_PBUFFER_BIT,EGL14.EGL_RENDERABLE_TYPE,0x40,EGL14.EGL_RED_SIZE,8,EGL14.EGL_GREEN_SIZE,8,EGL14.EGL_BLUE_SIZE,8,EGL14.EGL_NONE)
                   val configs=arrayOfNulls<android.opengl.EGLConfig>(1);val num=IntArray(1)
-                  var context=E.EGL_NO_CONTEXT;var surface=E.EGL_NO_SURFACE
+                  var context=EGL14.EGL_NO_CONTEXT;var surface=EGL14.EGL_NO_SURFACE
                   val oldProfile=ShiningPresentation.enhanced
                   try{
-                      check(E.eglChooseConfig(display,attrs,0,configs,0,1,num,0)&&num[0]>0){"EGL ES3 config"}
+                      check(EGL14.eglChooseConfig(display,attrs,0,configs,0,1,num,0)&&num[0]>0){"EGL ES3 config"}
                       val config=configs[0]!!
-                      context=E.eglCreateContext(display,config,E.EGL_NO_CONTEXT,intArrayOf(E.EGL_CONTEXT_CLIENT_VERSION,3,E.EGL_NONE),0)
-                      surface=E.eglCreatePbufferSurface(display,config,intArrayOf(E.EGL_WIDTH,1,E.EGL_HEIGHT,1,E.EGL_NONE),0)
-                      check(context!=E.EGL_NO_CONTEXT&&surface!=E.EGL_NO_SURFACE&&E.eglMakeCurrent(display,surface,surface,context)){"EGL offscreen context"}
+                      context=EGL14.eglCreateContext(display,config,EGL14.EGL_NO_CONTEXT,intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION,3,EGL14.EGL_NONE),0)
+                      surface=EGL14.eglCreatePbufferSurface(display,config,intArrayOf(EGL14.EGL_WIDTH,1,EGL14.EGL_HEIGHT,1,EGL14.EGL_NONE),0)
+                      check(context!=EGL14.EGL_NO_CONTEXT&&surface!=EGL14.EGL_NO_SURFACE&&EGL14.eglMakeCurrent(display,surface,surface,context)){"EGL offscreen context"}
                       val downProgram=program(down);val sampleProgram=program(sample)
                       val raw=target(W,H,G.GL_RGB10_A2,G.GL_UNSIGNED_INT_2_10_10_10_REV)
                       val output=target(W,H,G.GL_RGBA16F,G.GL_HALF_FLOAT)
@@ -2615,10 +2615,10 @@ jobs:
                       return "\n"+results.joinToString("\n")
                   }finally{
                       ShiningPresentation.enhanced=oldProfile
-                      E.eglMakeCurrent(display,E.EGL_NO_SURFACE,E.EGL_NO_SURFACE,E.EGL_NO_CONTEXT)
-                      if(surface!=E.EGL_NO_SURFACE)E.eglDestroySurface(display,surface)
-                      if(context!=E.EGL_NO_CONTEXT)E.eglDestroyContext(display,context)
-                      E.eglTerminate(display)
+                      EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT)
+                      if(surface!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,surface)
+                      if(context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context)
+                      EGL14.eglTerminate(display)
                   }
               }
           }
