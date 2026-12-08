@@ -2206,10 +2206,10 @@ jobs:
           s=s[:start]+'''    private external fun nativeOpen(extra:ByteArray?):Long
               private external fun nativeFrame(handle:Long,packet:ByteArray):IntArray?
               private external fun nativeClose(handle:Long)
-              private external fun openInput(url:String,headers:String):Long
-              private external fun inputDuration(handle:Long):Long
-              private external fun seekFrame(handle:Long,target:Long):IntArray?
-              private external fun closeInput(handle:Long)
+
+
+
+
               private fun analyse(uri:android.net.Uri, headers:Map<String,String>):String {
                   System.loadLibrary("hdrdecode")
                   if(uri.scheme!="http") return "Native test currently supports HTTP only"
