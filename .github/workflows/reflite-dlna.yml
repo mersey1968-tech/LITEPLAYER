@@ -2081,6 +2081,135 @@ jobs:
               }
           }
           KOTLIN
+      - name: Build native FFmpeg reference decoder
+        run: |
+          set -eu
+          curl -fL https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.xz -o /tmp/ffmpeg.tar.xz
+          tar -xf /tmp/ffmpeg.tar.xz -C /tmp
+          cd /tmp/ffmpeg-7.1.2
+          bin="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ./configure --target-os=android --arch=aarch64 --enable-cross-compile --cc="$bin/aarch64-linux-android23-clang" --ar="$bin/llvm-ar" --ranlib="$bin/llvm-ranlib" --nm="$bin/llvm-nm" --strip="$bin/llvm-strip" --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --disable-network --disable-everything --enable-decoder=hevc --enable-parser=hevc --enable-pic --disable-shared --enable-static
+          make -j4
+          cat > /tmp/hdrdecode.c <<'C'
+          #include <jni.h>
+          #include <libavcodec/avcodec.h>
+          #include <libavutil/pixfmt.h>
+          #include <libavutil/frame.h>
+          #include <stdint.h>
+          #include <string.h>
+          JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_nativeOpen(JNIEnv *e,jobject self,jbyteArray extra) {
+              const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_HEVC);
+              AVCodecContext *c=avcodec_alloc_context3(codec);
+              if(!c) return 0;
+              if(extra) {
+                  int n=(*e)->GetArrayLength(e,extra);
+                  c->extradata=av_mallocz(n+AV_INPUT_BUFFER_PADDING_SIZE);
+                  if(!c->extradata){avcodec_free_context(&c);return 0;}
+                  (*e)->GetByteArrayRegion(e,extra,0,n,(jbyte*)c->extradata);
+                  c->extradata_size=n;
+              }
+              c->thread_count=2;
+              if(avcodec_open2(c,codec,0)<0){avcodec_free_context(&c);return 0;}
+              return (jlong)(intptr_t)c;
+          }
+          JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_nativeFrame(JNIEnv *e,jobject self,jlong ptr,jbyteArray bytes) {
+              AVCodecContext *c=(AVCodecContext*)(intptr_t)ptr;
+              AVPacket *p=av_packet_alloc(); AVFrame *f=av_frame_alloc();
+              jintArray result=0;
+              if(!p||!f) goto done;
+              int n=(*e)->GetArrayLength(e,bytes);
+              if(av_new_packet(p,n)<0) goto done;
+              (*e)->GetByteArrayRegion(e,bytes,0,n,(jbyte*)p->data);
+              if(avcodec_send_packet(c,p)<0) goto done;
+              if(avcodec_receive_frame(c,f)<0) goto done;
+              if(f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) {
+                  jint v=-1; result=(*e)->NewIntArray(e,1); (*e)->SetIntArrayRegion(e,result,0,1,&v); goto done;
+              }
+              int cols=(f->width+7)/8, rows=(f->height+7)/8, count=cols*rows;
+              jint *a=av_malloc_array(4+3*count,sizeof(jint)); if(!a) goto done;
+              a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=10;
+              int k=4;
+              for(int y=0;y<f->height;y+=8) for(int x=0;x<f->width;x+=8) {
+                  a[k++]=((uint16_t*)(f->data[0]+y*f->linesize[0]))[x];
+                  a[k++]=((uint16_t*)(f->data[1]+(y/2)*f->linesize[1]))[x/2];
+                  a[k++]=((uint16_t*)(f->data[2]+(y/2)*f->linesize[2]))[x/2];
+              }
+              result=(*e)->NewIntArray(e,k); if(result)(*e)->SetIntArrayRegion(e,result,0,k,a); av_free(a);
+          done: av_packet_free(&p);av_frame_free(&f);return result;
+          }
+          JNIEXPORT void JNICALL Java_com_example_liteplayer_HdrAnalyser_nativeClose(JNIEnv *e,jobject self,jlong ptr) {
+              AVCodecContext *c=(AVCodecContext*)(intptr_t)ptr; avcodec_free_context(&c);
+          }
+          C
+          "$bin/aarch64-linux-android23-clang" -shared -fPIC -O2 -I. /tmp/hdrdecode.c libavcodec/libavcodec.a libavutil/libavutil.a -lm -lz -ldl -llog -o "$GITHUB_WORKSPACE/proj/app/src/main/jniLibs/arm64-v8a/libhdrdecode.so"
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("proj/app/src/main/java/com/example/liteplayer/HdrAnalyser.kt")
+          s=p.read_text()
+          start=s.index("    private fun analyse(")
+          s=s[:start]+'''    private external fun nativeOpen(extra:ByteArray?):Long
+              private external fun nativeFrame(handle:Long,packet:ByteArray):IntArray?
+              private external fun nativeClose(handle:Long)
+              private fun analyse(uri:android.net.Uri, headers:Map<String,String>):String {
+                  System.loadLibrary("hdrdecode")
+                  val ex=MediaExtractor()
+                  var handle=0L
+                  try {
+                      if(uri.scheme=="http" || uri.scheme=="https") ex.setDataSource(uri.toString(),headers) else ex.setDataSource(this,uri,headers)
+                      val t=(0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)=="video/hevc" }
+                      ex.selectTrack(t)
+                      val fmt=ex.getTrackFormat(t)
+                      val extra=fmt.getByteBuffer("csd-0")?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
+                      handle=nativeOpen(extra)
+                      if(handle==0L) return "FFmpeg HEVC initialization failed"
+                      val buf=java.nio.ByteBuffer.allocate(32*1024*1024)
+                      val hist=LongArray(1001)
+                      var count=0L; var frames=0; var sum=0.0; var sq=0.0; var chroma=0.0
+                      var edge=0.0; var local=0.0; var pairs=0L; var temporal=0.0; var tp=0L
+                      var prev=DoubleArray(0)
+                      fun pq(v:Double):Double { val p=v.coerceIn(0.0,1.0).pow(1.0/78.84375); return 10000.0*(maxOf(p-.8359375,0.0)/(18.8515625-18.6875*p)).pow(1.0/.1593017578125) }
+                      val deadline=android.os.SystemClock.elapsedRealtime()+240000
+                      while(frames<120 && android.os.SystemClock.elapsedRealtime()<deadline) {
+                          buf.clear()
+                          val n=ex.readSampleData(buf,0)
+                          if(n<0) break
+                          val packet=ByteArray(n); buf.position(0); buf.get(packet); ex.advance()
+                          val a=nativeFrame(handle,packet) ?: continue
+                          if(a.size<4) return "FFmpeg output not verified as native 10-bit BT2020 PQ"
+                          if(a[2]!=1 && a[2]!=2) return "Unknown decoded signal range"
+                          val cols=a[0]; val grid=DoubleArray((a.size-4)/3)
+                          for(k in grid.indices) {
+                              val i=4+k*3
+                              val y=if(a[2]==1) (a[i]-64)/876.0 else a[i]/1023.0
+                              val cb=(a[i+1]-512)/(if(a[2]==1) 896.0 else 1023.0)
+                              val cr=(a[i+2]-512)/(if(a[2]==1) 896.0 else 1023.0)
+                              val r=pq(y+1.4746*cr); val g=pq(y-.164553*cb-.571353*cr); val b=pq(y+1.8814*cb)
+                              val l=.2627*r+.678*g+.0593*b
+                              grid[k]=l; sum+=l; sq+=l*l; count++
+                              chroma+=(maxOf(r,g,b)-minOf(r,g,b))/maxOf(maxOf(r,g,b),.000001)
+                              hist[(100*kotlin.math.log10(1+l)).toInt().coerceIn(0,1000)]++
+                              if(k%cols!=0){val d=kotlin.math.abs(l-grid[k-1]);edge+=d;local+=d/(l+grid[k-1]+.01);pairs++}
+                              if(k>=cols){val d=kotlin.math.abs(l-grid[k-cols]);edge+=d;local+=d/(l+grid[k-cols]+.01);pairs++}
+                              if(k<prev.size){temporal+=kotlin.math.abs(l-prev[k]);tp++}
+                          }
+                          prev=grid;frames++
+                      }
+                      if(count==0L) return "No decoded frames"
+                      fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/100.0)-1};return 0.0}
+                      fun f(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
+                      return "FFmpeg native 10-bit BT2020 PQ\\\\nFrames: "+frames+" Samples: "+count+
+                          "\\\\nNits P01/P05/P50/P95/P99: "+listOf(.01,.05,.5,.95,.99).joinToString(" / "){f(pct(it))}+
+                          "\\\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
+                          "\\\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
+                          "\\\\nSaturation: "+f(chroma/count)+" Temporal variation: "+f(temporal/maxOf(1L,tp))+
+                          "\\\\nTemporal variation includes motion; no physical EOTF measurement."
+                  } finally { if(handle!=0L) nativeClose(handle); ex.release() }
+              }
+          }
+          '''
+          p.write_text(s)
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
