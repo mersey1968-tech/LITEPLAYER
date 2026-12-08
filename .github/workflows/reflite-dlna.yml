@@ -2313,6 +2313,7 @@ jobs:
                       if(duration<=0L) return "Stream duration unavailable; cannot sample across film."
                       var scenes=0
                       val spatial=DoubleArray(6); val extra=DoubleArray(13); var temporalScenes=0
+                      val scenePeaks=mutableListOf<Double>()
                       val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()
                       val satBins=DoubleArray(4); val satCounts=LongArray(4)
                       for(scene in 0 until 20) {
@@ -2327,6 +2328,7 @@ jobs:
                       for(q in 3 until 13) extra[q]+=a[q+10]/1000.0
                       if(a[12]>0){temporalScenes++;extra[0]+=a[10]/1000.0;extra[1]+=a[11]/1000.0;extra[2]+=a[12]}
                       val cols=a[0]; val grid=DoubleArray((a.size-23)/3)
+                      var framePeak=0.0
                       val before=sum; val beforeCount=count
                       prev=DoubleArray(0)
                           for(k in grid.indices) {
@@ -2336,7 +2338,7 @@ jobs:
                               val cr=(a[i+2]-512)/(if(a[2]==1) 896.0 else 1023.0)
                               val r=fastPq(y+1.4746*cr); val g=fastPq(y-.164553*cb-.571353*cr); val b=fastPq(y+1.8814*cb)
                               val l=.2627*r+.678*g+.0593*b
-                              grid[k]=l; sum+=l; sq+=l*l; count++
+                              framePeak=maxOf(framePeak,l); grid[k]=l; sum+=l; sq+=l*l; count++
                               val sat=(maxOf(r,g,b)-minOf(r,g,b))/maxOf(maxOf(r,g,b),.000001)
                               chroma+=sat
                               val band=if(l<1) 0 else if(l<10) 1 else if(l<100) 2 else 3
@@ -2347,7 +2349,7 @@ jobs:
                               if(k<prev.size){temporal+=kotlin.math.abs(l-prev[k]);tp++}
                           }
                           prev=grid;frames++;packetTimes.add(sampleTime/1000000)
-                      if(count>beforeCount){scenes++;sceneMeans.add((sum-before)/(count-beforeCount))}
+                      if(count>beforeCount){scenes++;sceneMeans.add((sum-before)/(count-beforeCount)); scenePeaks.add(framePeak)}
                       }
                       if(count==0L) return "No valid seek positions. Duration seconds: "+duration/1000000+"\\nRequested:landed seconds: "+seekLog.joinToString(" / ")
                       fun pct(q:Double):Double {var n=0L;for(i in hist.indices){n+=hist[i];if(n>=count*q)return 10.0.pow(i/1000.0)-1};return 0.0}
@@ -2370,18 +2372,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V6.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V6.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V6.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V6.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: HDR-Analyser-APK
-          path: dist/HdrAnalyser.apk
+          path: dist/HdrAnalyser-V6.apk
