@@ -1956,7 +1956,15 @@ jobs:
                   if(request!=71 || result!=RESULT_OK) return
                   begin(uri,data)
               }
+              override fun onNewIntent(intent:Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  if(intent.action==Intent.ACTION_VIEW) intent.data?.let { begin(it,intent) }
+              }
+              private var generation=0
+              private val analyserWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
               private fun begin(uri:android.net.Uri, source:Intent?) {
+                  val job=++generation
                   report.text="Analysing..."
                   val headers=HashMap<String,String>()
                   for(key in listOf("headers","httpHeaders","android.media.intent.extra.HTTP_HEADERS")) {
@@ -1965,11 +1973,12 @@ jobs:
                       if(raw is Map<*,*>) for((k,v) in raw) if(k is String && v is String) headers[k]=v
                       if(raw is Array<*>) { var i=0; while(i+1<raw.size) { val k=raw[i]; val v=raw[i+1]; if(k is String && v is String) headers[k]=v; i+=2 } }
                   }
-                  Thread {
+                  analyserWorker.execute {
                       val resultText=try { analyse(uri,headers) } catch(e:Exception) { "Analysis unavailable: "+e.javaClass.simpleName }
-                      runOnUiThread { report.text=resultText }
-                  }.start()
+                      runOnUiThread { if(job==generation) report.text=resultText }
+                  }
               }
+              private external fun openError():String
               private external fun openInput(url:String,headers:String):Long
               private external fun inputDuration(handle:Long):Long
               private external fun seekFrame(handle:Long,target:Long):IntArray?
@@ -2148,24 +2157,37 @@ jobs:
           JNIEXPORT void JNICALL Java_com_example_liteplayer_HdrAnalyser_nativeClose(JNIEnv *e,jobject self,jlong ptr) {
               AVCodecContext *c=(AVCodecContext*)(intptr_t)ptr; avcodec_free_context(&c);
           }
+          #include <libavutil/error.h>
+          #include <stdio.h>
+          static __thread char open_error[256];
+          JNIEXPORT jstring JNICALL Java_com_example_liteplayer_HdrAnalyser_openError(JNIEnv *e,jobject self) {
+              return (*e)->NewStringUTF(e,open_error);
+          }
           typedef struct { AVFormatContext *fmt; AVCodecContext *dec; int stream; AVFrame *reference[2]; } Input;
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_openInput(JNIEnv *e,jobject self,jstring url,jstring headers) {
               const char *u=(*e)->GetStringUTFChars(e,url,0), *h=(*e)->GetStringUTFChars(e,headers,0);
               Input *in=av_mallocz(sizeof(*in)); AVDictionary *opts=0;
-              av_dict_set(&opts,"headers",h,0); av_dict_set(&opts,"tls_verify","1",0); av_dict_set(&opts,"ca_file","/data/user/0/com.example.reflite.hdranalyser/files/hdr-ca.pem",0); av_dict_set(&opts,"rw_timeout","10000000",0);
-              int ret=avformat_open_input(&in->fmt,u,0,&opts);
+              const char *stage="network open"; int ret=AVERROR(ENOMEM);
+              open_error[0]=0;
+              if(!in){(*e)->ReleaseStringUTFChars(e,url,u);(*e)->ReleaseStringUTFChars(e,headers,h);snprintf(open_error,sizeof(open_error),"Input allocation failed");return 0;}
+              avformat_network_init();
+              av_dict_set(&opts,"headers",h,0); av_dict_set(&opts,"tls_verify","1",0); av_dict_set(&opts,"ca_file","/data/user/0/com.example.reflite.hdranalyser/files/hdr-ca.pem",0); av_dict_set(&opts,"rw_timeout","20000000",0);
+              ret=avformat_open_input(&in->fmt,u,0,&opts);
               av_dict_free(&opts); (*e)->ReleaseStringUTFChars(e,url,u); (*e)->ReleaseStringUTFChars(e,headers,h);
-              if(ret<0 || avformat_find_stream_info(in->fmt,0)<0) goto fail;
-              in->stream=av_find_best_stream(in->fmt,AVMEDIA_TYPE_VIDEO,-1,-1,0,0);
-              if(in->stream<0) goto fail;
+              if(ret<0) goto fail;
+              stage="stream discovery"; ret=avformat_find_stream_info(in->fmt,0); if(ret<0) goto fail;
+              stage="video stream selection"; in->stream=av_find_best_stream(in->fmt,AVMEDIA_TYPE_VIDEO,-1,-1,0,0);
+              if(in->stream<0){ret=in->stream;goto fail;}
               AVCodecParameters *par=in->fmt->streams[in->stream]->codecpar;
-              if(par->codec_id!=AV_CODEC_ID_HEVC) goto fail;
-              in->dec=avcodec_alloc_context3(avcodec_find_decoder(par->codec_id));
-              if(!in->dec || avcodec_parameters_to_context(in->dec,par)<0) goto fail;
+              stage="HEVC validation"; if(par->codec_id!=AV_CODEC_ID_HEVC){snprintf(open_error,sizeof(open_error),"Input codec is %s, expected HEVC direct stream",avcodec_get_name(par->codec_id));goto fail;}
+              stage="decoder allocation"; in->dec=avcodec_alloc_context3(avcodec_find_decoder(par->codec_id));
+              if(!in->dec){ret=AVERROR(ENOMEM);goto fail;}
+              stage="decoder parameters"; ret=avcodec_parameters_to_context(in->dec,par);if(ret<0)goto fail;
               in->dec->thread_count=2; in->dec->err_recognition=AV_EF_EXPLODE;
-              if(avcodec_open2(in->dec,avcodec_find_decoder(par->codec_id),0)<0) goto fail;
+              stage="decoder initialization";ret=avcodec_open2(in->dec,avcodec_find_decoder(par->codec_id),0);if(ret<0)goto fail;
               return (jlong)(intptr_t)in;
-          fail: avcodec_free_context(&in->dec); avformat_close_input(&in->fmt); av_free(in); return 0;
+          fail: if(!open_error[0]){char why[128];av_strerror(ret,why,sizeof(why));snprintf(open_error,sizeof(open_error),"%s: %s (%d)",stage,why,ret);}
+              avcodec_free_context(&in->dec); avformat_close_input(&in->fmt); av_free(in); return 0;
           }
           JNIEXPORT jlong JNICALL Java_com_example_liteplayer_HdrAnalyser_inputDuration(JNIEnv *e,jobject self,jlong ptr) {
               Input *in=(Input*)(intptr_t)ptr; return in->fmt->duration;
@@ -2312,8 +2334,16 @@ jobs:
                       if(ca.length()==0L) return "Android CA certificates unavailable"
                   }
                   runOnUiThread { report.text="Opening native HTTP input" }
-                  val handle=openInput(uri.toString(),headers.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"})
-                  if(handle==0L) return "Native HTTP open failed"
+                  val cleanHeaders=headers.filter { (k,v) -> k.matches(Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+")) && !v.contains('\\r') && !v.contains('\\n') }.entries.joinToString(""){it.key+": "+it.value+"\\r\\n"}
+                  var handle=openInput(uri.toString(),cleanHeaders)
+                  if(handle==0L){
+                      val firstError=openError()
+                      if(firstError.startsWith("network open:") && !firstError.contains("401") && !firstError.contains("403")){
+                          runOnUiThread { report.text="Retrying native input once" }
+                          handle=openInput(uri.toString(),cleanHeaders)
+                      }
+                      if(handle==0L) return "Native input failed: "+openError()+"\\nFirst attempt: "+firstError+"\\nScheme: "+uri.scheme+"; header count: "+headers.size+"\\nUse fresh direct-play link if authorization expired."
+                  }
                   try {
                       val hist=LongArray(10001)
                       var count=0L; var frames=0; var sum=0.0; var sq=0.0; var chroma=0.0
@@ -2629,18 +2659,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V8.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V8.1.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser-V8.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V8.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V8.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V8.1.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V8.1.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V8.1.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: HDR-Analyser-APK
-          path: dist/HdrAnalyser-V8.apk
+          path: dist/HdrAnalyser-V8.1.apk
