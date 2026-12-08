@@ -2189,19 +2189,6 @@ jobs:
                       if(us<target-15000000 || us>target+15000000) continue;
                       if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags || f->format!=AV_PIX_FMT_YUV420P10LE || f->color_trc!=AVCOL_TRC_SMPTE2084 || f->colorspace!=AVCOL_SPC_BT2020_NCL) continue;
                       int top=0,bottom=f->height;
-                      int black=f->color_range==AVCOL_RANGE_JPEG?0:64;
-                      for(int side=0;side<2;side++){
-                          int crop=0;
-                          for(int yy=0;yy<f->height/4;yy++){
-                              int y=side?f->height-1-yy:yy, bright=0,total=0;
-                              uint16_t *row=(uint16_t*)(f->data[0]+y*f->linesize[0]);
-                              for(int x=0;x<f->width;x+=8){bright+=row[x]>black+3;total++;}
-                              if(bright*100>total)break;
-                              crop++;
-                          }
-                          if(side)bottom-=crop;else top+=crop;
-                      }
-                      if(top<8 || f->height-bottom<8 || abs(top-(f->height-bottom))>16){top=0;bottom=f->height;}
                       int cols=(f->width+3)/4,rows=(bottom-top+3)/4;
                       jint *a=av_malloc_array(4+3*cols*rows,sizeof(jint)); if(!a) goto done2;
                       a[0]=cols;a[1]=rows;a[2]=f->color_range;a[3]=us/1000000;
@@ -2301,7 +2288,7 @@ jobs:
                           "\\nMean / RMS contrast: "+f(sum/count)+" / "+f(kotlin.math.sqrt(maxOf(0.0,sq/count-(sum/count).pow(2))))+
                           "\\nLocal contrast: "+f(local/maxOf(1L,pairs))+" Gradient: "+f(edge/maxOf(1L,pairs))+
                           "\\nSaturation: "+f(chroma/count)+" Temporal variation: not measured"+
-                          "\\nSymmetric black-bar exclusion; 4-pixel sampling; no physical EOTF measurement."
+                          "\\nFull-frame 4-pixel sampling; no physical EOTF measurement."
                   } finally { closeInput(handle) }
               }
           }
