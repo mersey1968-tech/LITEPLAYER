@@ -2732,7 +2732,7 @@ jobs:
           p.write_text(s)
           print("RGB10_A2 source capture for HDR 720p/1080p; no changes to tone curves, reconstruction equations, cadence or audio")
           PY
-      - name: Add independent BBC-based Shining luminance shoulder
+      - name: Add independent 2019 Shining moment-calibrated profile
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -2742,7 +2742,7 @@ jobs:
               return s.replace(a,b,1)
           p=root/"ShiningPresentation.kt";s=p.read_text()
           s=once(s,"@Volatile var bbc: Boolean = false","@Volatile var bbc: Boolean = false\n    @Volatile var specular: Boolean = false")
-          s=once(s,"(if(ok && bbc && hdr){","(if(ok && specular && hdr){\n                        val loc2=android.opengl.GLES30.glGetUniformLocation(program,\"shiningSpecular\")\n                        val v2=FloatArray(1)\n                        if(loc2>=0)android.opengl.GLES30.glGetUniformfv(program,loc2,v2,0)\n                        if(loc2>=0 && v2[0]>.5f){\n                            val bLoc=android.opengl.GLES30.glGetUniformLocation(program,\"bbcEnabled\")\n                            val bv=FloatArray(1)\n                            if(bLoc>=0)android.opengl.GLES30.glGetUniformfv(program,bLoc,bv,0)\n                            if(bLoc>=0 && bv[0]>.5f)\"Shining HDR applied\" else \"BBC unavailable; Enhanced fallback\"\n                        }else \"Shining HDR NOT confirmed\"\n                    }else if(ok && bbc && hdr){")
+          s=once(s,"(if(ok && bbc && hdr){","(if(ok && specular && hdr){\n                        val loc2=android.opengl.GLES30.glGetUniformLocation(program,\"shiningSpecular\")\n                        val v2=FloatArray(1)\n                        if(loc2>=0)android.opengl.GLES30.glGetUniformfv(program,loc2,v2,0)\n                        if(loc2>=0 && v2[0]>.5f)\"Shining HDR applied\" else \"Shining HDR NOT confirmed\"\n                    }else if(ok && bbc && hdr){")
           p.write_text(s)
           p=root/"MainActivity.kt";s=p.read_text()
           s=once(s,'arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)"), if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)", "Shining HDR"), if (ShiningPresentation.specular) 3 else if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0')
@@ -2755,68 +2755,55 @@ jobs:
           s=once(s,"if (ShiningPresentation.bbc) {","if (ShiningPresentation.bbc || ShiningPresentation.specular) {")
           p.write_text(s)
           p=root/"BbcLut.kt";s=p.read_text()
-          s=once(s,'val enabled=G.glGetUniformLocation(program,"bbcEnabled")','val enabled=G.glGetUniformLocation(program,"bbcEnabled")\n        G.glUniform1f(G.glGetUniformLocation(program,"shiningSpecular"),if(requested && ShiningPresentation.specular)1f else 0f)')
+          s=once(s,'fun apply(program:Int,requested:Boolean):Boolean','fun apply(program:Int,requested:Boolean,shiningRequested:Boolean=false):Boolean')
+          s=once(s,'val enabled=G.glGetUniformLocation(program,"bbcEnabled")','val enabled=G.glGetUniformLocation(program,"bbcEnabled")\n        G.glUniform1f(G.glGetUniformLocation(program,"shiningSpecular"),if(shiningRequested)1f else 0f)')
           p.write_text(s)
-          # BBC luminance shoulder: preserve BBC below 140 nits, chromaticity
-          # throughout, and a strictly positive derivative at every knot.
-          # Cubic Hermite rather than smoothstep (zero slopes flatten detail).
-          # No neighbor samples, new render targets, or temporal processing.
-          def hermite(n,x0,x1,y0,y1,m0,m1):
-              t=(n-x0)/(x1-x0)
-              h=x1-x0
-              return y0+t*(h*m0+t*(3*(y1-y0)-h*(2*m0+m1)+t*(2*(y0-y1)+h*(m0+m1))))
-          def shoulder(n):
-              if n<=140: return n
-              if n<=220: return hermite(n,140,220,140,200,1.,.60)
-              if n<=314: return hermite(n,220,314,200,245,.60,.45)
-              return 245.+.45*(n-314.)
-          for x,y in [(0,0),(140,140),(220,200),(314,245)]:
-              assert abs(shoulder(x)-y)<1e-9
-          # Numerical check of monotonicity, compression, and slope floor.
-          slopes=[(shoulder(i/100+.01)-shoulder(i/100))/.01 for i in range(100000)]
-          assert min(slopes)>.40 and max(slopes)<1.000001,(min(slopes),max(slopes))
-          assert all(shoulder(i/10)<=i/10+1e-8 for i in range(10001))
-          print("BBC shoulder slope range",min(slopes),max(slopes))
+          # 2019 SDR AVC remux -> 2019 HDR remux. Fit black-preserving
+          # quadratic to measured mean and median, using measured SDR variance.
+          # HDR spatial statistics and variance are validation targets, not
+          # claimed matches: unavailable joint/moment data prevents fitting them.
+          # No spatial detector, new textures, sharpening, or history.
+          mean,sd,median=11.250,18.468,3.721
+          hdrMean,hdrSd,hdrMedian=19.803,39.301,5.501
+          m2=mean*mean+sd*sd
+          b=(hdrMean-mean*hdrMedian/median)/(m2-mean*median)
+          a=hdrMedian/median-b*median
+          def curve(x):return a*x+b*x*x
+          assert a>0 and b>0 and curve(0)==0
+          assert abs(a*mean+b*m2-hdrMean)<1e-9
+          assert abs(curve(median)-hdrMedian)<1e-9
+          for x,target in [(49.119,91.897),(97.628,199.447)]:
+              err=(curve(x)/target-1)*100
+              print("2019 Shining SDR",x,"HDR prediction",curve(x),"measured",target,"percent error",err)
+              assert abs(err)<7.
+          print("2019 Shining quadratic coefficients",a,b,"max nits",curve(100))
+          print("Validation only: HDR std",hdrSd,"absolute gradient",2.011,"relative local contrast",.090)
           glsl=r'''
               uniform float shiningSpecular;
-              vec3 shInvPQ(vec3 v) {
-                  vec3 p=pow(clamp(v,0.,1.),vec3(1./78.84375));
-                  return pow(max(p-vec3(.8359375),vec3(0.))/max(vec3(18.8515625)-18.6875*p,vec3(.000001)),vec3(1./.1593017578125));
-              }
               vec3 shPQ(vec3 n) {
                   vec3 p=pow(clamp(n,0.,1.),vec3(.1593017578125));
                   return pow((.8359375+18.8515625*p)/(1.+18.6875*p),vec3(78.84375));
               }
-              float shHermite(float n,float x0,float x1,float y0,float y1,float m0,float m1) {
-                  float h=x1-x0;
-                  float t=(n-x0)/h;
-                  return y0+t*(h*m0+t*(3.*(y1-y0)-h*(2.*m0+m1)+t*(2.*(y0-y1)+h*(m0+m1))));
-              }
-              float shShoulder(float n) {
-                  if(n<=140.)return n;
-                  if(n<=220.)return shHermite(n,140.,220.,140.,200.,1.,.60);
-                  if(n<=314.)return shHermite(n,220.,314.,200.,245.,.60,.45);
-                  return 245.+.45*(n-314.);
-              }
               vec3 shConvert(vec3 rgb) {
-                  vec3 pq=bbcConvert(rgb);
-                  vec3 c=shInvPQ(pq);
-                  float n=10000.*dot(c,vec3(.2627,.6780,.0593));
-                  if(n<=140.)return pq;
-                  return shPQ(c*(shShoulder(n)/n));
+                  vec3 lin=pow(clamp(rgb,0.,1.),vec3(2.4));
+                  float x=100.*dot(lin,vec3(.2126,.7152,.0722));
+                  // BT.709 -> BT.2020 in linear light, preserving chromaticity.
+                  mat3 m=mat3(.627404,.069097,.016391,.329283,.919540,.088013,.043313,.011362,.895595);
+                  vec3 c=max(m*lin,vec3(0.));
+                  return shPQ(c*((COEFF_A+COEFF_B*x)*.01));
               }
-          '''
+          '''.replace("COEFF_A",format(a,'.12f')).replace("COEFF_B",format(b,'.12f'))
           for name in ("Temporal720.kt","Temporal1080.kt","FsrcnnxPipeline.kt"):
               p=root/name;s=p.read_text()
               temporal=name!="FsrcnnxPipeline.kt"
               func="toPQ" if temporal else "sdrToHdr10"
               a="vec3 "+func+"(vec3 rgb) {\n                if(bbcEnabled>.5)return bbcConvert(rgb);"
-              s=once(s,a,glsl+"\n        vec3 "+func+"(vec3 rgb) {\n                if(shiningSpecular>.5 && bbcEnabled>.5)return shConvert(rgb);\n                if(bbcEnabled>.5)return bbcConvert(rgb);")
+              s=once(s,a,glsl+"\n        vec3 "+func+"(vec3 rgb) {\n                if(shiningSpecular>.5)return shConvert(rgb);\n                if(bbcEnabled>.5)return bbcConvert(rgb);")
               a="bbcLut.apply(present,hdrOutput && ShiningPresentation.bbc)" if temporal else "bbcLut.apply(composite,hdr && ShiningPresentation.bbc)"
-              b="bbcLut.apply(present,hdrOutput && (ShiningPresentation.bbc || ShiningPresentation.specular))" if temporal else "bbcLut.apply(composite,hdr && (ShiningPresentation.bbc || ShiningPresentation.specular))"
+              b="bbcLut.apply(present,hdrOutput && ShiningPresentation.bbc,hdrOutput && ShiningPresentation.specular)" if temporal else "bbcLut.apply(composite,hdr && ShiningPresentation.bbc,hdr && ShiningPresentation.specular)"
               s=once(s,a,b)
               p.write_text(s)
-          print("Shining HDR: monotone BBC shoulder; original three profiles and APK identity retained")
+          print("Shining HDR: direct 2019 moment-calibrated profile; original three profiles and APK identity retained")
           PY
       - name: Build Reflite APK
         working-directory: proj
