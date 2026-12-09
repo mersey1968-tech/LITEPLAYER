@@ -2692,24 +2692,64 @@ jobs:
               p.write_text(s)
           print("BBC 5a -> 7a official nominal-range LUT chain; only converted SDR HDR profile, no reconstruction changes")
           PY
+      - name: Preserve source capture precision in HDR temporal renderers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          for name,w,h in [("Temporal720.kt",1280,720),("Temporal1080.kt",1920,1080)]:
+              p=root/name;s=p.read_text()
+              # Same 32 bits per pixel and same target count. SDR unchanged.
+              a=f"repeat(2){{target({w},{h})}}"
+              s=once(s,a,f"repeat(2){{target({w},{h},packed=hdrOutput)}}")
+              p.write_text(s)
+          # Verify actual packed RGB10 capture code occupancy, not merely
+          # attachment format. Interpolation can create off-lattice values
+          # even with 8-bit input, so this does not establish decoder depth.
+          p=root/"HighlightProbe.kt";s=p.read_text()
+          a='val pixels=IntArray(n*3*n)'
+          b='''val lattice=BooleanArray(1024)
+                              for(k in 0..255)lattice[kotlin.math.round(k*1023.0/255.0).toInt()]=true
+                              var off=0L;var total=0L
+                              for(region in batch.first()){
+                                  val src=region.src
+                                  if(src.packed){
+                                      for(i in 0 until n*n){
+                                          val packed=src.buf.getInt(i*4)
+                                          for(shift in intArrayOf(0,10,20)){
+                                              if(!lattice[(packed ushr shift) and 1023])off++
+                                              total++
+                                          }
+                                      }
+                                  }
+                              }
+                              if(total>0)out.append("Capture RGB off 8-bit grid: "+fmt(100.0*off/total)+"% (not decoder bit-depth proof)\\\\n")
+                              val pixels=IntArray(n*3*n)'''
+          s=once(s,a,b)
+          p.write_text(s)
+          print("RGB10_A2 source capture for HDR 720p/1080p; no changes to tone curves, reconstruction equations, cadence or audio")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-BBC.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-Precision.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-BBC.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-BBC.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-BBC.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-Precision.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-Precision.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-Precision.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-BBC-APK
-          path: dist/Shining-V10-BBC.apk
+          name: Shining-V10-Precision-APK
+          path: dist/Shining-V10-Precision.apk
