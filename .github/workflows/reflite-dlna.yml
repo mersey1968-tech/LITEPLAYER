@@ -2204,13 +2204,19 @@ jobs:
               av_frame_free(&in->reference[0]); av_frame_free(&in->reference[1]);
               int64_t ts=av_rescale_q(target,AV_TIME_BASE_Q,st->time_base);
               if(st->start_time!=AV_NOPTS_VALUE) ts+=st->start_time;
-              if(av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD)<0) return 0;
+              open_error[0]=0;
+              int seekret=av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD);
+              if(seekret<0)seekret=avformat_seek_file(in->fmt,in->stream,INT64_MIN,ts,ts,0);
+              if(seekret<0){char why[128];av_strerror(seekret,why,sizeof(why));snprintf(open_error,sizeof(open_error),"seek: %s (%d)",why,seekret);return 0;}
               avcodec_flush_buffers(in->dec);
               AVPacket *p=av_packet_alloc(); AVFrame *f=av_frame_alloc(); jintArray result=0; AVFrame *first=0; jint *saved=0; int savedk=0; int64_t firstus=0;
               if(!p||!f) goto done2;
-              for(int n=0;n<512;n++){
-                  if(av_read_frame(in->fmt,p)<0) break;
+              int video=0, decoded=0, rejected_time=0, rejected_corrupt=0, readret=0;
+              int64_t lastus=0;
+              for(int n=0;n<20000 && video<2400;n++){
+                  readret=av_read_frame(in->fmt,p);if(readret<0)break;
                   if(p->stream_index!=in->stream){av_packet_unref(p);continue;}
+                  video++;
                   int ret=avcodec_send_packet(in->dec,p); av_packet_unref(p);
                   if(ret<0 && ret!=AVERROR(EAGAIN)) continue;
                   while(avcodec_receive_frame(in->dec,f)==0){
@@ -2218,8 +2224,10 @@ jobs:
                       if(t==AV_NOPTS_VALUE) continue;
                       if(st->start_time!=AV_NOPTS_VALUE)t-=st->start_time;
                       int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
-                      if(us<target-15000000 || us>target+15000000) continue;
-                      if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags) continue;
+                      decoded++;lastus=us;
+                      if(us<target-15000000){rejected_time++;continue;}
+                      if(us>target+15000000){rejected_time++;if(us>target+17000000)break;continue;}
+                      if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags){rejected_corrupt++;continue;}
                       int trc=f->color_trc==AVCOL_TRC_UNSPECIFIED?st->codecpar->color_trc:f->color_trc;
                       int sp=f->colorspace==AVCOL_SPC_UNSPECIFIED?st->codecpar->color_space:f->colorspace;
                       int range=f->color_range==AVCOL_RANGE_UNSPECIFIED?st->codecpar->color_range:f->color_range;
@@ -2301,6 +2309,7 @@ jobs:
                       saved=a;savedk=k;firstus=us;first=av_frame_clone(f);if(!first)goto done2;
                   }
               }
+              if(!saved)snprintf(open_error,sizeof(open_error),"read=%d video=%d decoded=%d time=%d corrupt=%d last=%llds",readret,video,decoded,rejected_time,rejected_corrupt,(long long)(lastus/1000000));
           done2: if(saved && first) in->reference[0]=av_frame_clone(first); if(saved){result=(*e)->NewIntArray(e,savedk);if(result)(*e)->SetIntArrayRegion(e,result,0,savedk,saved);av_free(saved);}av_frame_free(&first); av_packet_free(&p);av_frame_free(&f);return result;
           }
           JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_referencePixels(JNIEnv *e,jobject self,jlong ptr,jint which) {
@@ -2397,7 +2406,7 @@ jobs:
                       val target=(duration*(.04+.92*scene/19.0)).toLong()
                       runOnUiThread { report.text="Native seeking "+(scene+1)+" / 20" }
                       val a=seekFrame(handle,target)
-                      if(a==null){seekLog.add((target/1000000).toString()+":failed");continue}
+                      if(a==null){seekLog.add((target/1000000).toString()+":failed("+openError()+")");continue}
                       val sampleTime=a[3].toLong()*1000000
                       seekLog.add((target/1000000).toString()+":"+a[3])
                       val mode=a[2]
@@ -2462,7 +2471,7 @@ jobs:
                               "Laplacian / flat Laplacian / flat fraction: "+(3..5).joinToString(" / "){f(spatial[it]/scenes)}+"\\n"+
                               "Temporal residual / coverage / ms: "+(0..2).joinToString(" / "){f(extra[it]/maxOf(1,temporalScenes))}+" ("+temporalScenes+" pairs)\\n"+
                               "Scene means (4 rows of 5):\\n"+sceneMeans.chunked(5).joinToString("\\n"){it.joinToString(" / "){v->f(v)}}+"\\n"+
-                              "Failed positions: "+seekLog.filter{it.endsWith(":failed")}.joinToString(" / ").ifEmpty{"none"}+"\\n"+
+                              "Requested:landed seconds: "+seekLog.joinToString(" / ")+"\\n"+
                               "BT.709 assumed if unspecified; 10-bit equivalent code RMS. No GPU/PQ proxy for SDR."
                           runOnUiThread{report.textSize=15f}
                           return out
@@ -2703,196 +2712,24 @@ jobs:
               }
           }
           KOTLIN
-      - name: Fit original Shining four-metric calibration offline
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          root=Path("proj/app/src/main/java/com/example/liteplayer")
-          (root/"ShiningFit.kt").write_text(r'''package com.example.liteplayer
-          import kotlin.math.*
-
-          // Fit only on decoded SDR. No player, reconstruction or display changes.
-          internal class ShiningFit {
-              private val size=512
-              private val maxLog=ln(101.0)
-              private val centers=DoubleArray(size){exp(it*maxLog/(size-1))-1.0}
-              private val hist=LongArray(size)
-              private val pairHist=LongArray(size*size)
-              private var pixels=0L
-              private var pairs=0L
-              private fun bin(v:Double)=round(ln(1.0+v.coerceIn(0.0,100.0))*(size-1)/maxLog).toInt().coerceIn(0,size-1)
-              fun add(grid:DoubleArray,cols:Int){
-                  if(cols<=0)return
-                  val q=IntArray(grid.size){bin(grid[it])}
-                  for(i in q.indices){
-                      val a=q[i];hist[a]++;pixels++
-                      if(i%cols!=0){val b=q[i-1];pairHist[min(a,b)*size+max(a,b)]++;pairs++}
-                      if(i>=cols){val b=q[i-cols];pairHist[min(a,b)*size+max(a,b)]++;pairs++}
-                  }
-              }
-              private val segments=arrayOf(
-                  doubleArrayOf(0.0,0.016,-0.000226255,-0.000170835,0.026397090,0.0),
-                  doubleArrayOf(0.016,0.057,-0.001820936,-0.000206742,0.065027678,0.026),
-                  doubleArrayOf(0.057,4.260,1.929846570,-2.581584957,6.063738387,0.089),
-                  doubleArrayOf(4.260,36.844,-31.214646238,65.745196554,51.865449684,5.501),
-                  doubleArrayOf(36.844,74.336,-14.463486755,18.788630761,103.224855994,91.897),
-                  doubleArrayOf(74.336,97.628,4.516238896,-9.032477792,60.517238896,199.447),
-                  doubleArrayOf(97.628,100.0,0.0,0.0,5.703004122,255.448)
-              )
-              private fun baseline(x:Double):Double{
-                  val a=segments.firstOrNull{x<=it[1]}?:segments.last()
-                  val t=((x-a[0])/(a[1]-a[0])).coerceIn(0.0,1.0)
-                  return ((a[2]*t+a[3])*t+a[4])*t+a[5]
-              }
-              private fun pq(n:Double):Double{
-                  val t=(n.coerceAtLeast(0.0)/10000.0).pow(0.1593017578125)
-                  return 1023.0*((0.8359375+18.8515625*t)/(1.0+18.6875*t)).pow(78.84375)
-              }
-              private fun inv(q:Double):Double{
-                  val t=(q.coerceIn(0.0,1023.0)/1023.0).pow(1.0/78.84375)
-                  return 10000.0*(max(0.0,t-0.8359375)/(18.8515625-18.6875*t)).pow(1.0/0.1593017578125)
-              }
-              // PQ offsets at SDR luminance knots. Identical offsets at the
-              // two endpoints of a protected interval imply unchanged local
-              // PQ differences for any pair entirely within that interval.
-              // 55..61 moderate sky, >=74.336 bright sky. Preserve <=0.057.
-              private val knots=doubleArrayOf(0.0,0.057,1.0,4.26,12.0,24.0,36.844,48.0,55.0,61.0,65.0,70.0,74.336,100.0)
-              private val groups=intArrayOf(-1,-1,0,1,2,3,4,5,6,6,7,8,9,9)
-              private fun offset(x:Double,p:DoubleArray):Double{
-                  var i=0
-                  while(i<knots.size-2 && x>knots[i+1])i++
-                  fun v(j:Int)=if(groups[j]<0)0.0 else p[groups[j]]
-                  val t=((x-knots[i])/(knots[i+1]-knots[i])).coerceIn(0.0,1.0)
-                  return v(i)*(1.0-t)+v(i+1)*t
-              }
-              private val base=DoubleArray(size){baseline(centers[it])}
-              private val basePQ=DoubleArray(size){pq(base[it])}
-              // Conservative derivative lower bound for each interpolation
-              // interval; dense numerical test is not a formal analytic proof.
-              private val minSlope=DoubleArray(knots.size-1){i->
-                  val lo=knots[i];val hi=knots[i+1]
-                  (0..128).minOf{j->
-                      val x=lo+(hi-lo)*j/128.0
-                      val a=max(0.0,x-0.0001);val b=min(100.0,x+0.0001)
-                      (pq(baseline(b))-pq(baseline(a)))/(b-a)
-                  }
-              }
-              private fun valid(p:DoubleArray):Boolean{
-                  fun v(j:Int)=if(groups[j]<0)0.0 else p[groups[j]]
-                  for(i in minSlope.indices){
-                      val slope=(v(i+1)-v(i))/(knots[i+1]-knots[i])
-                      if(slope < -0.95*minSlope[i])return false
-                  }
-                  if(p.any{abs(it)>90.0})return false
-                  if(pq(baseline(100.0))+p.last()>pq(600.0))return false
-                  return true
-              }
-              private data class Metrics(val mean:Double,val rms:Double,val gradient:Double,val relative:Double)
-              private val target=doubleArrayOf(19.803,39.301,2.011,0.090)
-              private fun values(m:Metrics)=doubleArrayOf(m.mean,m.rms,m.gradient,m.relative)
-              private fun fmt(x:Double)=String.format(java.util.Locale.US,"%.3f",x)
-              private fun line(m:Metrics)=values(m).joinToString(" / "){fmt(it)}
-              fun fit():String{
-                  if(pixels==0L || pairs==0L)return "Fit unavailable: no samples."
-                  val ids=pairHist.indices.filter{pairHist[it]>0 && it/size!=it%size}.toIntArray()
-                  val pa=IntArray(ids.size){ids[it]/size}
-                  val pb=IntArray(ids.size){ids[it]%size}
-                  val pw=DoubleArray(ids.size){pairHist[ids[it]].toDouble()/pairs}
-                  val hw=DoubleArray(size){hist[it].toDouble()/pixels}
-                  fun metrics(l:DoubleArray):Metrics{
-                      var mean=0.0;var sq=0.0;var edge=0.0;var rel=0.0
-                      for(i in l.indices){mean+=hw[i]*l[i];sq+=hw[i]*l[i]*l[i]}
-                      for(i in pa.indices){
-                          val a=l[pa[i]];val b=l[pb[i]];val d=abs(a-b)
-                          edge+=pw[i]*d;rel+=pw[i]*d/(a+b+0.01)
-                      }
-                      return Metrics(mean,sqrt(max(0.0,sq-mean*mean)),edge,rel)
-                  }
-                  fun mapped(p:DoubleArray)=DoubleArray(size){inv(basePQ[it]+offset(centers[it],p))}
-                  // Equal relative-error weights across the four reference metrics.
-                  // Preserve original quantile calibration as soft anchors.
-                  val anchors=doubleArrayOf(4.26,36.844,74.336,97.628)
-                  fun objective(p:DoubleArray):Double{
-                      if(!valid(p))return Double.POSITIVE_INFINITY
-                      val m=values(metrics(mapped(p)))
-                      var err=0.0
-                      for(i in m.indices)err+=(m[i]/target[i]-1.0).pow(2)
-                      for(x in anchors)err+=0.10*(offset(x,p)/30.0).pow(2)
-                      for(i in 1 until knots.size-1){
-                          val a=(offset(knots[i],p)-offset(knots[i-1],p))/(knots[i]-knots[i-1])
-                          val b=(offset(knots[i+1],p)-offset(knots[i],p))/(knots[i+1]-knots[i])
-                          err+=0.0005*(a-b).pow(2)
-                      }
-                      return err
-                  }
-                  val p=DoubleArray(10)
-                  val start=objective(p)
-                  var best=start
-                  // Deterministic bounded coordinate descent, no visual trial builds.
-                  for(step in doubleArrayOf(16.0,8.0,4.0,2.0,1.0,0.5,0.25)){
-                      for(pass in 0 until 12){
-                          var changed=false
-                          for(i in p.indices){
-                              val orig=p[i];var choice=orig
-                              for(sign in intArrayOf(-1,1)){
-                                  p[i]=orig+sign*step
-                                  val score=objective(p)
-                                  if(score+1e-10<best){best=score;choice=p[i]}
-                              }
-                              p[i]=choice
-                              if(choice!=orig)changed=true
-                          }
-                          if(!changed)break
-                      }
-                  }
-                  val src=metrics(centers);val old=metrics(base);val fit=metrics(mapped(p))
-                  val result=StringBuilder("FOUR-METRIC FIT (decoded SDR; approximate bins)\\n")
-                  result.append("Mean / RMS / gradient / relative\\n")
-                  result.append("SDR "+line(src)+"\\n")
-                  result.append("HDR target "+target.joinToString(" / "){fmt(it)}+"\\n")
-                  result.append("V10.1 "+line(old)+"\\n")
-                  result.append("Fit "+line(fit)+"\\n")
-                  result.append("Objective "+fmt(start)+" -> "+fmt(best)+"\\n")
-                  result.append("Peak V10.1 / fit "+fmt(baseline(100.0))+" / "+fmt(inv(pq(baseline(100.0))+p.last()))+" nits\\n")
-                  result.append("PQ offsets at SDR knots (10-bit full range):\\n")
-                  for(i in knots.indices)result.append(fmt(knots[i])+":"+fmt(offset(knots[i],p))+" ")
-                  result.append("\\nProtected PQ slopes: 55-61 and >=74.336 nits.\\n")
-                  result.append("Provisional only: cross-resolution unaligned HDR targets; no proof of noise or restored texture. No player changes.")
-                  return result.toString().replace("\\n","\n")
-              }
-          }
-          ''')
-          p=root/"HdrAnalyser.kt";s=p.read_text()
-          def once(a,b):
-              global s
-              assert s.count(a)==1,(a,s.count(a))
-              s=s.replace(a,b,1)
-          once("val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()",
-               "val sceneMeans=ArrayList<Double>(); val packetTimes=ArrayList<Long>(); val seekLog=ArrayList<String>()\n            val calibration=ShiningFit()")
-          once("prev=grid;frames++;packetTimes.add(sampleTime/1000000)",
-               "if(!isHdr)calibration.add(grid,cols)\n                prev=grid;frames++;packetTimes.add(sampleTime/1000000)")
-          once("runOnUiThread{report.textSize=15f}\n                return out",
-               "runOnUiThread{report.text=\"Fitting Shining reference metrics\";report.textSize=15f}\n                return calibration.fit()+\"\\n\\n\"+out")
-          p.write_text(s)
-          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-FourMetricFit.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V10-SeekFix.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser-FourMetricFit.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-FourMetricFit.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-FourMetricFit.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V10-SeekFix.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V10-SeekFix.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V10-SeekFix.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-FourMetricFit-APK
-          path: dist/HdrAnalyser-FourMetricFit.apk
+          name: HdrAnalyser-V10-SeekFix-APK
+          path: dist/HdrAnalyser-V10-SeekFix.apk
