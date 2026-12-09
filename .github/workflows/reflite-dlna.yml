@@ -1,7 +1,7 @@
-name: Reflite Shining
+name: Shining 10.1contrast
 on:
   push:
-    branches: [shining-calibrated-v10]
+    branches: [shining-10.1contrast]
   workflow_dispatch:
 jobs:
   build:
@@ -2777,6 +2777,15 @@ jobs:
               print("2019 Shining SDR",x,"HDR prediction",curve(x),"measured",target,"percent error",err)
               assert abs(err)<7.
           print("2019 Shining quadratic coefficients",a,b,"max nits",curve(100))
+          # Contrast experiment: leave all luminance <= measured SDR P99 intact.
+          # Conservative test cap of 300 nits, not a claim of exact HDR recovery.
+          cutoff=97.628
+          boost=300.-curve(100.)
+          def testcurve(x):return curve(x)+boost*max(0.,(x-cutoff)/(100.-cutoff))**2
+          assert abs(testcurve(100.)-300.)<1e-9
+          assert all(testcurve(i/100+0.01)>testcurve(i/100) for i in range(10000))
+          assert all(testcurve(x)==curve(x) for x in [0.,3.721,49.119,cutoff])
+          print("10.1contrast: cutoff",cutoff,"white",testcurve(100.),"boost",boost)
           print("Validation only: HDR std",hdrSd,"absolute gradient",2.011,"relative local contrast",.090)
           glsl=r'''
               uniform float shiningSpecular;
@@ -2790,9 +2799,11 @@ jobs:
                   // BT.709 -> BT.2020 in linear light, preserving chromaticity.
                   mat3 m=mat3(.627404,.069097,.016391,.329283,.919540,.088013,.043313,.011362,.895595);
                   vec3 c=max(m*lin,vec3(0.));
-                  return shPQ(c*((COEFF_A+COEFF_B*x)*.01));
+                  float t=clamp((x-97.628)/2.372,0.,1.);
+                  float extra=CONTRAST_BOOST*t*t;
+                  return shPQ(c*((COEFF_A+COEFF_B*x+extra/max(x,.000001))*.01));
               }
-          '''.replace("COEFF_A",format(a,'.12f')).replace("COEFF_B",format(b,'.12f'))
+          '''.replace("COEFF_A",format(a,'.12f')).replace("COEFF_B",format(b,'.12f')).replace("CONTRAST_BOOST",format(boost,'.12f'))
           for name in ("Temporal720.kt","Temporal1080.kt","FsrcnnxPipeline.kt"):
               p=root/name;s=p.read_text()
               temporal=name!="FsrcnnxPipeline.kt"
@@ -2838,38 +2849,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-Precision.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/10.1contrast.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-Precision.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-Precision.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-Precision.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/10.1contrast.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/10.1contrast.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/10.1contrast.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-Precision-APK
-          path: dist/Shining-V10-Precision.apk
-  publish_shining_v10_2:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-shining-v10.2]')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Shining-V10-Precision-APK
-          path: dist
-      - name: Publish verified APK to a new release tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          test -s dist/Shining-V10-Precision.apk
-          gh release create shining-v10.2 dist/Shining-V10-Precision.apk --target "$GITHUB_SHA" --title "Shining V10.2 - Reference HDR" --notes "Simplified Source Faithful and Shining HDR profiles. Shining HDR is based on measured luminance statistics from the 2019 SDR and HDR editions of The Shining. Existing reconstruction, motion and audio paths retained. Native HDR10 and Dolby Vision bypass remain unchanged."
-          gh release view shining-v10.2 --json tagName,isDraft,assets,url
+          name: 10.1contrast-APK
+          path: dist/10.1contrast.apk
