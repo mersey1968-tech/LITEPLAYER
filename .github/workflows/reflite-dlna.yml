@@ -2000,28 +2000,6 @@ jobs:
               lines.append('    }')
           lines.append('}')
           glsl='\n'.join(lines)
-          # V16: requested 120-nit fixed pointwise shoulder above 65 SDR nits.
-          # The original V10 curve is retained exactly below the knee.
-          # No spatial samples, no V11 term, and no scene adaptation.
-          def v16(x):
-              return evaluate(x)+120.*max(0.,(x-65.)/35.)**2
-          prev=-1.
-          max_slope=0.
-          max_mid_slope=0.
-          for i in range(100001):
-              x=i/1000.
-              y=v16(x)
-              assert math.isfinite(y) and y>=prev-1e-8
-              if x<=65.: assert y==evaluate(x)
-              if i:
-                  slope=(y-prev)*1000.
-                  max_slope=max(max_slope,slope)
-                  if 70.<=x<=95.: max_mid_slope=max(max_mid_slope,slope)
-              prev=y
-          assert abs(prev-381.151004122)<1e-6
-          assert max_slope<10.
-          glsl+='\nfloat shiningV16Nits(float x) {\n    float t=clamp((x-65.)/35.,0.,1.);\n    return shining144Nits(x)+120.*t*t;\n}\n'
-          print("V16: 100001 monotone samples; unchanged through 65 SDR nits; peak",prev,"maximum slope",max_slope,"70-95 slope",max_mid_slope)
           for name,u,func in [('Temporal720.kt','enhanced','toPQ'),('Temporal1080.kt','enhanced','toPQ'),('FsrcnnxPipeline.kt','uShiningEnhanced','sdrToHdr10')]:
               p=root/name;s=p.read_text()
               anchor='vec3 '+func+'(vec3 rgb) {'
@@ -2031,7 +2009,7 @@ jobs:
               # Actual generated indentation can differ; match the exact semantics.
               import re
               pattern=r'float spec=smoothstep\(\.50,1\.,y\);\s*float gain=203\.\+mix\(397\.\*knee\*knee,379\.445\*spec\*spec,'+u+r'\);'
-              replacement='float gain=203.+397.*knee*knee;\n            if ('+u+'>.5) { gain=y>0.0000001 ? shiningV16Nits(100.*y)/y : 164.9818125; }'
+              replacement='float gain=203.+397.*knee*knee;\n            if ('+u+'>.5) { gain=y>0.0000001 ? shining144Nits(100.*y)/y : 164.9818125; }'
               s,n=re.subn(pattern,lambda _:replacement,s)
               assert n==1,(name,'gain',n)
               # Preserve SDR-only presentation. Disable the older gamma-domain
@@ -2041,7 +2019,7 @@ jobs:
               s,n=re.subn(pattern,lambda _: 'if ('+u+'>.5 && '+gate+') {\n                  float t=clamp(',s)
               assert n==1,(name,'old remaster',n)
               p.write_text(s)
-          print("Shining V16: pointwise shader installed in all three HDR paths; peak",v16(100.))
+          print("Diagnostic: V10.1 original pointwise curve restored; peak",evaluate(100.))
           PY
       - name: Repair 1080p display readiness retry without changing picture processing
         run: |
@@ -2212,24 +2190,170 @@ jobs:
           p.write_text(s)
           print("Restored Plezy/MX subs, subs.name, subs.filename, subs.enable; unique URIs and one default; existing single-track guard retained")
           PY
+      - name: Add paused-frame highlight contrast probe without changing rendering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          (root/"HighlightProbe.kt").write_text('''package com.example.liteplayer
+
+          import android.opengl.GLES30 as G
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.util.Locale
+          import kotlin.math.*
+
+          internal object HighlightProbe {
+              @Volatile var pending = false
+              @Volatile var report: String? = null
+              private val segments = arrayOf(
+                  doubleArrayOf(0.,.016,-.000226255,-.000170835,.026397090,0.),
+                  doubleArrayOf(.016,.057,-.001820936,-.000206742,.065027678,.026),
+                  doubleArrayOf(.057,4.260,1.929846570,-2.581584957,6.063738387,.089),
+                  doubleArrayOf(4.260,36.844,-31.214646238,65.745196554,51.865449684,5.501),
+                  doubleArrayOf(36.844,74.336,-14.463486755,18.788630761,103.224855994,91.897),
+                  doubleArrayOf(74.336,97.628,4.516238896,-9.032477792,60.517238896,199.447),
+                  doubleArrayOf(97.628,100.,0.,0.,5.703004122,255.448)
+              )
+              private fun enhanced(x: Double): Double {
+                  val z=segments.firstOrNull { x<=it[1] } ?: segments.last()
+                  val t=((x-z[0])/(z[1]-z[0])).coerceIn(0.0,1.0)
+                  return ((z[2]*t+z[3])*t+z[4])*t+z[5]
+              }
+              private fun faithful(x: Double): Double {
+                  val t=((x/100.0-.45)/.55).coerceIn(0.0,1.0)
+                  val k=t*t*(3.0-2.0*t)
+                  return x/100.0*(203.0+397.0*k*k)
+              }
+              private fun pq(n: Double): Double {
+                  val t=(n.coerceAtLeast(0.0)/10000.0).pow(.1593017578125)
+                  return 1023.0*((.8359375+18.8515625*t)/(1.0+18.6875*t)).pow(78.84375)
+              }
+              private fun glInt(name:Int):Int {
+                  val a=IntArray(1); G.glGetIntegerv(name,a,0); return a[0]
+              }
+              private fun fmt(v:Double)=String.format(Locale.US,"%.2f",v)
+              fun measure(fbo:Int,w:Int,h:Int,path:String,hdr:Boolean) {
+                  if(!pending)return
+                  pending=false
+                  if(!hdr){report="Enable SDR-to-HDR upscaling first.";return}
+                  val prior=glInt(G.GL_FRAMEBUFFER_BINDING)
+                  try {
+                      G.glBindFramebuffer(G.GL_FRAMEBUFFER,fbo)
+                      val packed=glInt(G.GL_IMPLEMENTATION_COLOR_READ_FORMAT)==G.GL_RGBA &&
+                          glInt(G.GL_IMPLEMENTATION_COLOR_READ_TYPE)==G.GL_UNSIGNED_INT_2_10_10_10_REV
+                      val size=min(128,min(w,h)/3).coerceAtLeast(1)
+                      val count=size*size
+                      val buf=ByteBuffer.allocateDirect(count*4).order(ByteOrder.nativeOrder())
+                      val input=DoubleArray(count)
+                      val f=DoubleArray(count)
+                      val e=DoubleArray(count)
+                      val out=StringBuilder(path+" "+w+"x"+h+"; "+(if(packed)"10-bit packed" else "8-bit readback (precision limited)")+"\\n")
+                      out.append("Same paused frame; predicted neutral-luma PQ, not TV measurement.\\n")
+                      out.append("Region: SDR mean / F,E mean nits / F,E RMS PQ step\\n")
+                      val labels=arrayOf("TL","TC","TR","ML","MC","MR","BL","BC","BR")
+                      for(row in 0..2)for(col in 0..2) {
+                          val x=((col+.5)*w/3.0-size/2.0).toInt().coerceIn(0,w-size)
+                          val y=((2-row+.5)*h/3.0-size/2.0).toInt().coerceIn(0,h-size)
+                          buf.clear()
+                          G.glReadPixels(x,y,size,size,G.GL_RGBA,if(packed)G.GL_UNSIGNED_INT_2_10_10_10_REV else G.GL_UNSIGNED_BYTE,buf)
+                          val err=G.glGetError()
+                          if(err!=G.GL_NO_ERROR){report="Highlight readback unavailable: GL 0x"+Integer.toHexString(err);return}
+                          var mean=0.0;var fm=0.0;var em=0.0
+                          for(i in 0 until count) {
+                              val r:Double;val g:Double;val b:Double
+                              if(packed){
+                                  val p=buf.getInt(i*4)
+                                  r=(p and 1023)/1023.0;g=((p ushr 10) and 1023)/1023.0;b=((p ushr 20) and 1023)/1023.0
+                              }else{
+                                  r=(buf.get(i*4).toInt() and 255)/255.0;g=(buf.get(i*4+1).toInt() and 255)/255.0;b=(buf.get(i*4+2).toInt() and 255)/255.0
+                              }
+                              val l=100.0*(.2126*r.pow(2.4)+.7152*g.pow(2.4)+.0722*b.pow(2.4))
+                              input[i]=l
+                              val fn=faithful(l);val en=enhanced(l)
+                              mean+=l;fm+=fn;em+=en
+                              f[i]=pq(fn);e[i]=pq(en)
+                          }
+                          var fs=0.0;var es=0.0;var n=0
+                          for(i in 0 until count) {
+                              if(i%size>0){fs+=(f[i]-f[i-1]).pow(2);es+=(e[i]-e[i-1]).pow(2);n++}
+                              if(i>=size){fs+=(f[i]-f[i-size]).pow(2);es+=(e[i]-e[i-size]).pow(2);n++}
+                          }
+                          out.append(labels[row*3+col]+": "+fmt(mean/count)+" / "+fmt(fm/count)+", "+fmt(em/count)+" / "+fmt(sqrt(fs/max(1,n)))+", "+fmt(sqrt(es/max(1,n)))+"\\n")
+                      }
+                      report=out.toString()
+                  }catch(t:Throwable){report="Highlight probe unavailable: "+(t.message ?: t.javaClass.simpleName)}
+                  finally{G.glBindFramebuffer(G.GL_FRAMEBUFFER,prior)}
+              }
+          }
+          '''.replace('0.,','0.0,').replace('100.,','100.0,'))
+          # Kotlin does not allow leading decimal points or trailing decimal points.
+          import re
+          p=root/"HighlightProbe.kt"
+          k=p.read_text()
+          k=re.sub(r'(?<![\w.])\.(\d+)',r'0.\1',k)
+          k=re.sub(r'(?<![\w.])(\d+)\.(?![\d.\w])',r'\1.0',k)
+          p.write_text(k)
+          for name in ["Temporal720.kt","Temporal1080.kt"]:
+              p=root/name;s=p.read_text()
+              a='ShiningPresentation.confirm(profileEpoch,present,"enhanced","'+name.removesuffix(".kt")+'",hdrOutput)'
+              assert s.count(a)==1,(name,"present anchor")
+              s=s.replace(a,a+'\n        if (HighlightProbe.pending) HighlightProbe.measure(out.fbo,out.w,out.h,"'+name.removesuffix(".kt")+'",hdrOutput)')
+              p.write_text(s)
+          p=root/"MainActivity.kt";s=p.read_text()
+          a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s", "Diagnostics")'
+          assert s.count(a)==1,"settings menu"
+          s=s.replace(a,a[:-1]+', "Highlight probe (paused frame)")')
+          a='val key = if (which == 0) "seekBack" else "seekForward"'
+          assert s.count(a)==1
+          s=s.replace(a,'''if (which == 3) {
+                              val view = scalerView
+                              val active = player
+                              if (view == null || active == null || active.playWhenReady) {
+                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Pause a 720p or 1080p SDR-to-HDR video first.").setPositiveButton("OK",null).show()
+                              } else {
+                                  HighlightProbe.report = null
+                                  HighlightProbe.pending = true
+                                  view.requestRender()
+                                  val handler=android.os.Handler(android.os.Looper.getMainLooper())
+                                  val deadline=android.os.SystemClock.uptimeMillis()+5000L
+                                  handler.post(object:Runnable{
+                                      override fun run(){
+                                          if(isFinishing || isDestroyed){HighlightProbe.pending=false;return}
+                                          val report=HighlightProbe.report
+                                          if(report!=null || android.os.SystemClock.uptimeMillis()>=deadline){
+                                              HighlightProbe.pending=false
+                                              AlertDialog.Builder(this@MainActivity).setTitle("Highlight probe")
+                                                  .setMessage(report ?: "No temporal frame captured. Use 720p/1080p HDR upscaling; cropped FSRCNNX fallback is not supported by this probe.")
+                                                  .setPositiveButton("Close",null).show()
+                                          }else handler.postDelayed(this,100L)
+                                      }
+                                  })
+                              }
+                              return@setItems
+                          }
+                          '''+a)
+          p.write_text(s)
+          print("Paused-frame probe staged; no change to playback rendering.")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V16.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-Diagnostic.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Calibrated-V16.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V16.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V16.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-Diagnostic.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-Diagnostic.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-Diagnostic.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-Calibrated-V16-APK
-          path: dist/Shining-Calibrated-V16.apk
+          name: Shining-V10-Diagnostic-APK
+          path: dist/Shining-V10-Diagnostic.apk
