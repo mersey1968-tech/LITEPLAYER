@@ -2521,24 +2521,118 @@ jobs:
           p.write_text(s)
           print("Paused-frame probe staged; no change to playback rendering.")
           PY
+      - name: Add isolated 720p coarse contrast recovery profile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"ShiningPresentation.kt";s=p.read_text()
+          s=once(s,"@Volatile var enhanced: Boolean = true","@Volatile var enhanced: Boolean = true\n    @Volatile var coarseRecovery: Boolean = false")
+          p.write_text(s)
+          p=root/"MainActivity.kt";s=p.read_text()
+          s=once(s,'arrayOf("Source faithful", "Enhanced"), if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source faithful", "Enhanced (V10.1)", "Coarse recovery (720p HDR)"), if (ShiningPresentation.coarseRecovery) 2 else if (ShiningPresentation.enhanced) 1 else 0')
+          s=once(s,'ShiningPresentation.enhanced = index == 1','ShiningPresentation.enhanced = index != 0\n                                  ShiningPresentation.coarseRecovery = index == 2')
+          s=once(s,'prefs.edit().putBoolean("shining_enhanced", index == 1).apply()','prefs.edit().putBoolean("shining_enhanced", index != 0).putBoolean("shining_coarse", index == 2).apply()')
+          a='ShiningPresentation.enhanced = getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_enhanced", true)'
+          assert s.count(a)==2
+          s=s.replace(a,a+'\n        ShiningPresentation.coarseRecovery = getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_coarse", false) && ShiningPresentation.enhanced')
+          s=once(s,'if (which == 3) {\n','if (which == 3) {\n                              if (ShiningPresentation.coarseRecovery) {\n                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Select original Enhanced or Faithful for this baseline-only probe.").setPositiveButton("OK",null).show()\n                                  return@setItems\n                              }\n')
+          p.write_text(s)
+          p=root/"Temporal720.kt";s=p.read_text()
+          # Reuse the original calibrated curve, not a new inverse tone curve.
+          a=s.index("float shining144Nits(float x)")
+          b=s.index("vec3 toPQ(vec3 rgb)",a)
+          curve=s[a:b]
+          shader=r'''#version 300 es
+            precision highp float;
+            in vec2 uv;
+            out vec4 color;
+            uniform sampler2D inputImage;
+            float luminance(vec2 q){
+                vec3 r=pow(clamp(texture(inputImage,q).rgb,0.,1.),vec3(2.4));
+                return dot(r,vec3(.2126,.7152,.0722));
+            }
+            // Two normalized 3x3 binomial averages. Source-height units:
+            // sigma approximately 2.0 and 6.0 native pixels.
+            float blur(float d){
+                vec2 t=vec2(d/1280.,d/720.);
+                float v=0.;
+                for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+                    float weight=(i==0?2.:1.)*(j==0?2.:1.);
+                    v+=weight*luminance(uv+vec2(float(i),float(j))*t);
+                }
+                return v/16.;
+            }
+          '''+curve+r'''
+            float faithful(float y){
+                float k=smoothstep(.45,1.,y);
+                return y*(203.+397.*k*k);
+            }
+            float pq(float n){
+                float t=pow(max(n,0.)/10000.,.1593017578125);
+                return pow((.8359375+18.8515625*t)/(1.+18.6875*t),78.84375);
+            }
+            float invpq(float q){
+                float t=pow(clamp(q,0.,1.),1./78.84375);
+                return 10000.*pow(max(t-.8359375,0.)/max(18.8515625-18.6875*t,1e-6),1./.1593017578125);
+            }
+            void main(){
+                float fine=blur(2.82842712);
+                float broad=blur(8.48528137);
+                float ef=shining144Nits(100.*fine),eb=shining144Nits(100.*broad);
+                float missing=(pq(faithful(fine))-pq(faithful(broad)))-(pq(ef)-pq(eb));
+                // Half recovery of the missing band contrast. Limit to low
+                // contrast highlight texture and leave bright flat fields alone.
+                float gate=smoothstep(.45,.53,broad)*(1.-smoothstep(.70,.76,broad));
+                gate*=1.-smoothstep(.025,.065,abs(fine-broad));
+                float d=invpq(pq(ef)+.5*missing*gate)-ef;
+                color=vec4(clamp(d,-2.,2.),0.,0.,1.);
+            }
+          '''
+          s=once(s,"    private fun target(", '    private val recoveryProgram=program("""'+shader+'""")\n    private val recoverySampler=G.glGetUniformLocation(recoveryProgram,"inputImage")\n    private val recoveryEnabled=G.glGetUniformLocation(present,"recoveryEnabled")\n    private val recoveryTexture=G.glGetUniformLocation(present,"recoveryTexture")\n    private fun target(')
+          s=once(s,"uniform sampler2D image;","uniform sampler2D image;\n        uniform float recoveryEnabled;\n        uniform sampler2D recoveryTexture;")
+          a='if (enhanced>.5) { gain=y>0.0000001 ? shining144Nits(100.*y)/y : 164.9818125; }'
+          s=once(s,a,a+'\n            if(recoveryEnabled>.5 && y>.000001){\n                float delta=texture(recoveryTexture,uv).r;\n                gain=max(0.,gain+delta/y);\n            }')
+          s=once(s,"targets.size==5","targets.size==6")
+          s=once(s,"repeat(2){target(w,h,packed=true)}","repeat(2){target(w,h,packed=true)}\n        target(320,180,true)")
+          a="val out=targets[3+1-index]"
+          s=once(s,a,a+'''
+                  val recover=hdrOutput && ShiningPresentation.enhanced && ShiningPresentation.coarseRecovery
+                  if(recover){
+                      begin(recoveryProgram,targets[5])
+                      bind(0,out.tex)
+                      G.glUniform1i(recoverySampler,0)
+                      draw()
+                  }''')
+          a='G.glUniform1f(shiningLocation,if(ShiningPresentation.enhanced)1f else 0f)'
+          s=once(s,a,a+'''
+                  G.glUniform1f(recoveryEnabled,if(recover)1f else 0f)
+                  G.glUniform1i(recoveryTexture,4)
+                  if(recover)bind(4,targets[5].tex)''')
+          p.write_text(s)
+          print("Isolated 720p HDR coarse contrast recovery; original Enhanced and 1080p untouched")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-PausedSpectrum.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-CoarseRecovery.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-PausedSpectrum.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-PausedSpectrum.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-PausedSpectrum.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-CoarseRecovery.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-CoarseRecovery.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-CoarseRecovery.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-PausedSpectrum-APK
-          path: dist/Shining-V10-PausedSpectrum.apk
+          name: Shining-V10-CoarseRecovery-APK
+          path: dist/Shining-V10-CoarseRecovery.apk
