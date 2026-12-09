@@ -2269,68 +2269,174 @@ jobs:
                   }
                   return out
               }
-              private fun lag(a:DoubleArray,n:Int,k:Int):Double {
-                  var sum=0.0;var count=0
-                  for(y in 0 until n)for(x in 0 until n){
-                      val i=y*n+x
-                      if(x>=k){sum+=(a[i]-a[i-k]).pow(2);count++}
-                      if(y>=k){sum+=(a[i]-a[i-k*n]).pow(2);count++}
-                  }
-                  return sqrt(sum/max(1,count))
-              }
-              private fun coherence(a:DoubleArray,n:Int,k:Int):Double {
-                  var xx=0.0;var yy=0.0;var xy=0.0
-                  for(y in k until n-k)for(x in k until n-k){
-                      val i=y*n+x
-                      val dx=a[i+k]-a[i-k];val dy=a[i+k*n]-a[i-k*n]
-                      xx+=dx*dx;yy+=dy*dy;xy+=dx*dy
-                  }
-                  return sqrt((xx-yy).pow(2)+4.0*xy*xy)/max(xx+yy,1e-12)
-              }
-              fun measure(srcFbo:Int,sw:Int,sh:Int,fbo:Int,w:Int,h:Int,path:String,hdr:Boolean) {
-                  if(!pending)return
+              // Diagnostic-only 64x64 windowed FFT. Common spatial frequency
+              // bands in cycles per picture height, excluding DC and >360.
+              private val n=64
+              private val frames=16
+              @Volatile private var request=0
+              private var collecting=0
+              private var stamp=Long.MIN_VALUE
+              private var capturePath=""
+              private var sourceHeight=0
+              private var scaleX=0
+              private var scaleY=0
+              private val captures=ArrayList<List<Region>>()
+              fun start(){
                   pending=false
-                  if(!hdr){report="Enable SDR-to-HDR upscaling first.";return}
-                  if(sw<=0 || sh<=0 || w%sw!=0 || h%sh!=0){
-                      report="Paired probe requires integer reconstruction scale.";return
+                  report=null
+                  request++
+                  pending=true
+              }
+              private data class Spectrum(val re:DoubleArray,val im:DoubleArray)
+              private val window=DoubleArray(n){i->0.5-0.5*cos(2.0*PI*i/(n-1))}
+              private val winPower=window.map{it*it}.average().pow(2)
+              private fun fft(re:DoubleArray,im:DoubleArray){
+                  var j=0
+                  for(i in 1 until n){
+                      var bit=n shr 1
+                      while((j and bit)!=0){j=j xor bit;bit=bit shr 1}
+                      j=j xor bit
+                      if(i<j){
+                          val a=re[i];re[i]=re[j];re[j]=a
+                          val b=im[i];im[i]=im[j];im[j]=b
+                      }
                   }
-                  val sx=w/sw;val sy=h/sh
+                  var len=2
+                  while(len<=n){
+                      val angle=-2.0*PI/len
+                      val cr=cos(angle);val ci=sin(angle)
+                      for(i in 0 until n step len){
+                          var wr=1.0;var wi=0.0
+                          for(k in 0 until len/2){
+                              val a=i+k;val b=a+len/2
+                              val vr=re[b]*wr-im[b]*wi
+                              val vi=re[b]*wi+im[b]*wr
+                              re[b]=re[a]-vr;im[b]=im[a]-vi
+                              re[a]+=vr;im[a]+=vi
+                              val next=wr*cr-wi*ci
+                              wi=wr*ci+wi*cr;wr=next
+                          }
+                      }
+                      len*=2
+                  }
+              }
+              private fun spectrum(a:DoubleArray):Spectrum{
+                  val re=DoubleArray(n*n);val im=DoubleArray(n*n)
+                  val r=DoubleArray(n);val q=DoubleArray(n)
+                  var mean=0.0;var weight=0.0
+                  for(y in 0 until n)for(x in 0 until n){
+                      val w=window[x]*window[y]
+                      mean+=w*a[y*n+x];weight+=w
+                  }
+                  mean/=weight
+                  for(y in 0 until n){
+                      for(x in 0 until n){r[x]=(a[y*n+x]-mean)*window[x]*window[y];q[x]=0.0}
+                      fft(r,q)
+                      for(x in 0 until n){re[y*n+x]=r[x];im[y*n+x]=q[x]}
+                  }
+                  for(x in 0 until n){
+                      for(y in 0 until n){r[y]=re[y*n+x];q[y]=im[y*n+x]}
+                      fft(r,q)
+                      for(y in 0 until n){re[y*n+x]=r[y];im[y*n+x]=q[y]}
+                  }
+                  return Spectrum(re,im)
+              }
+              private fun bands(h:Int)=IntArray(n*n){i->
+                  val x=i%n;val y=i/n
+                  val f=h.toDouble()*hypot(min(x,n-x).toDouble(),min(y,n-y).toDouble())/n
+                  when{f>=30.0 && f<90.0->0;f>=90.0 && f<180.0->1;f>=180.0 && f<360.0->2;else->-1}
+              }
+              private class Stats(val bins:IntArray){
+                  val power=DoubleArray(3)
+                  private val cross=DoubleArray(3)
+                  private val previousPower=DoubleArray(3)
+                  private val currentPower=DoubleArray(3)
+                  private var previous:Spectrum?=null
+                  private var count=0
+                  fun add(s:Spectrum){
+                      val p=previous
+                      for(i in bins.indices){
+                          val b=bins[i];if(b<0)continue
+                          val e=s.re[i]*s.re[i]+s.im[i]*s.im[i]
+                          power[b]+=e
+                          if(p!=null){
+                              cross[b]+=s.re[i]*p.re[i]+s.im[i]*p.im[i]
+                              previousPower[b]+=p.re[i]*p.re[i]+p.im[i]*p.im[i]
+                              currentPower[b]+=e
+                          }
+                      }
+                      previous=s;count++
+                  }
+                  fun rms(b:Int)=sqrt(power[b]/(max(1,count)*n.toDouble().pow(4)*winPower))
+                  fun rho(b:Int):String{
+                      val d=sqrt(previousPower[b]*currentPower[b])
+                      return if(d>1e-12)fmt((cross[b]/d).coerceIn(-1.0,1.0)) else "NA"
+                  }
+              }
+              private fun analyse(batch:List<List<Region>>,h:Int,sx:Int,sy:Int,path:String,id:Int){
+                  Thread {
+                      try{
+                          val bins=bands(h)
+                          val first=batch.first().first()
+                          val out=StringBuilder(path+" "+batch.size+" distinct frames\\n")
+                          out.append("Capture "+(if(first.src.packed)"10" else "8")+" / recon "+(if(first.rec.packed)"10" else "8")+" bit\\n")
+                          out.append("Bands cycles/picture height: 30-90 / 90-180 / 180-360\\n")
+                          out.append("S/R RMS nits; F/E predicted PQ RMS; rho S/R unaligned\\n")
+                          for(k in batch.first().indices){
+                              val stats=Array(4){Stats(bins)}
+                              var mean=0.0
+                              for(frame in batch){
+                                  val region=frame[k]
+                                  val src=aligned(region.src,n,1,1)
+                                  val rec=aligned(region.rec,n,sx,sy)
+                                  mean+=rec.average()
+                                  stats[0].add(spectrum(src));stats[1].add(spectrum(rec))
+                                  stats[2].add(spectrum(DoubleArray(rec.size){pq(faithful(rec[it]))}))
+                                  stats[3].add(spectrum(DoubleArray(rec.size){pq(enhanced(rec[it]))}))
+                              }
+                              out.append(batch.first()[k].name+" mean "+fmt(mean/batch.size)+" nits\\n")
+                              for(b in 0..2){
+                                  out.append(arrayOf("C","M","F")[b]+" "+fmt(stats[0].rms(b))+"/"+fmt(stats[1].rms(b))+
+                                      " PQ "+fmt(stats[2].rms(b))+"/"+fmt(stats[3].rms(b))+
+                                      " rho "+stats[0].rho(b)+"/"+stats[1].rho(b)+"\\n")
+                              }
+                          }
+                          if(request==id)report=out.toString()
+                      }catch(t:Throwable){if(request==id)report="Spectrum analysis failed: "+(t.message ?: t.javaClass.simpleName)}
+                  }.start()
+              }
+              fun measure(srcFbo:Int,sw:Int,sh:Int,fbo:Int,w:Int,h:Int,path:String,hdr:Boolean,timestamp:Long) {
+                  if(!pending)return
+                  val id=request
+                  if(collecting!=id){
+                      captures.clear();collecting=id;stamp=Long.MIN_VALUE;capturePath=path
+                      sourceHeight=sh;scaleX=if(sw>0)w/sw else 0;scaleY=if(sh>0)h/sh else 0
+                  }
+                  if(!hdr || sw<n || sh<n || w%sw!=0 || h%sh!=0 ||
+                      path!=capturePath || sh!=sourceHeight || w/sw!=scaleX || h/sh!=scaleY){
+                      pending=false;captures.clear();report="Use one 720p/1080p SDR-to-HDR scene.";return
+                  }
+                  if(timestamp<=0 || timestamp==stamp)return
+                  if(stamp!=Long.MIN_VALUE && (timestamp<stamp || timestamp-stamp>150000000L))captures.clear()
+                  stamp=timestamp
                   val prior=glInt(G.GL_FRAMEBUFFER_BINDING)
-                  val n=64
-                  if(sw<n || sh<n){report="Frame too small";return}
                   val regions=ArrayList<Region>()
-                  try {
+                  try{
                       for((name,col,row) in listOf(Triple("TL",0,0),Triple("TR",2,0),Triple("MR",2,1))){
                           val x=((col+0.5)*sw/3.0-n/2.0).toInt().coerceIn(0,sw-n)
                           val y=((2-row+0.5)*sh/3.0-n/2.0).toInt().coerceIn(0,sh-n)
-                          val src=read(srcFbo,x,y,n,n)
-                          val rec=read(fbo,x*sx,y*sy,n*sx,n*sy)
-                          regions.add(Region(name,src,rec))
+                          regions.add(Region(name,read(srcFbo,x,y,n,n),read(fbo,x*scaleX,y*scaleY,n*scaleX,n*scaleY)))
                       }
-                  }catch(t:Throwable){report="Paired probe unavailable: "+(t.message ?: t.javaClass.simpleName);return}
-                  finally{G.glBindFramebuffer(G.GL_FRAMEBUFFER,prior)}
-                  // No numerical analysis on the render thread.
-                  Thread {
-                      try {
-                          val first=regions.first()
-                          val out=StringBuilder(path+" "+sw+"x"+sh+" -> "+w+"x"+h+"\\n")
-                          out.append("Capture "+(if(first.src.packed)"10" else "8")+" bit / recon "+(if(first.rec.packed)"10" else "8")+" bit; 64x64 source grid\\n")
-                          out.append("S/R = captured/reconstructed; F/E = predicted PQ\\n")
-                          for(region in regions){
-                              val src=aligned(region.src,n,1,1)
-                              val rec=aligned(region.rec,n,sx,sy)
-                              val fp=DoubleArray(rec.size){pq(faithful(rec[it]))}
-                              val ep=DoubleArray(rec.size){pq(enhanced(rec[it]))}
-                              out.append(region.name+" mean "+fmt(src.average())+"/"+fmt(rec.average())+" nits\\n")
-                              out.append("RMS lag1 "+fmt(lag(src,n,1))+"/"+fmt(lag(rec,n,1))+
-                                  "  lag4 "+fmt(lag(src,n,4))+"/"+fmt(lag(rec,n,4))+"\\n")
-                              out.append("Coherence1 "+fmt(coherence(src,n,1))+"/"+fmt(coherence(rec,n,1))+
-                                  "  4 "+fmt(coherence(src,n,4))+"/"+fmt(coherence(rec,n,4))+"\\n")
-                              out.append("PQ lag1 F/E "+fmt(lag(fp,n,1))+"/"+fmt(lag(ep,n,1))+"\\n")
-                          }
-                          report=out.toString()
-                      }catch(t:Throwable){report="Analysis failed: "+(t.message ?: t.javaClass.simpleName)}
-                  }.start()
+                  }catch(t:Throwable){
+                      pending=false;captures.clear();report="Spectrum readback unavailable: "+(t.message ?: t.javaClass.simpleName);return
+                  }finally{G.glBindFramebuffer(G.GL_FRAMEBUFFER,prior)}
+                  if(request!=id || !pending){captures.clear();return}
+                  captures.add(regions)
+                  if(captures.size>=frames){
+                      pending=false
+                      val batch=captures.toList();captures.clear()
+                      analyse(batch,sh,scaleX,scaleY,path,id)
+                  }
               }
           }
           '''.replace('0.,','0.0,').replace('100.,','100.0,'))
@@ -2345,25 +2451,25 @@ jobs:
               p=root/name;s=p.read_text()
               a='ShiningPresentation.confirm(profileEpoch,present,"enhanced","'+name.removesuffix(".kt")+'",hdrOutput)'
               assert s.count(a)==1,(name,"present anchor")
-              s=s.replace(a,a+'\n        if (HighlightProbe.pending) HighlightProbe.measure(targets[1-index].fbo,targets[1-index].w,targets[1-index].h,out.fbo,out.w,out.h,"'+name.removesuffix(".kt")+'",hdrOutput)')
+              s=s.replace(a,a+'\n        if (HighlightProbe.pending) HighlightProbe.measure(targets[1-index].fbo,targets[1-index].w,targets[1-index].h,out.fbo,out.w,out.h,"'+name.removesuffix(".kt")+'",hdrOutput,lastTime)')
               p.write_text(s)
           p=root/"MainActivity.kt";s=p.read_text()
           a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s", "Diagnostics")'
           assert s.count(a)==1,"settings menu"
-          s=s.replace(a,a[:-1]+', "Highlight probe (paired source/recon)")')
+          s=s.replace(a,a[:-1]+', "Highlight probe (16-frame spectrum)")')
           a='val key = if (which == 0) "seekBack" else "seekForward"'
           assert s.count(a)==1
           s=s.replace(a,'''if (which == 3) {
                               val view = scalerView
                               val active = player
-                              if (view == null || active == null || active.playWhenReady) {
-                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Pause a 720p or 1080p SDR-to-HDR video first.").setPositiveButton("OK",null).show()
+                              if (view == null || active == null) {
+                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Play a stationary 720p or 1080p SDR-to-HDR scene.").setPositiveButton("OK",null).show()
                               } else {
-                                  HighlightProbe.report = null
-                                  HighlightProbe.pending = true
+                                  HighlightProbe.start()
+                                  android.widget.Toast.makeText(this,"Spectrum: play a stationary scene for 16 frames",android.widget.Toast.LENGTH_LONG).show()
                                   view.requestRender()
                                   val handler=android.os.Handler(android.os.Looper.getMainLooper())
-                                  val deadline=android.os.SystemClock.uptimeMillis()+10000L
+                                  val deadline=android.os.SystemClock.uptimeMillis()+30000L
                                   handler.post(object:Runnable{
                                       override fun run(){
                                           if(isFinishing || isDestroyed){HighlightProbe.pending=false;return}
@@ -2371,7 +2477,7 @@ jobs:
                                           if(report!=null || android.os.SystemClock.uptimeMillis()>=deadline){
                                               HighlightProbe.pending=false
                                               AlertDialog.Builder(this@MainActivity).setTitle("Highlight probe")
-                                                  .setMessage(report ?: "No temporal frame captured. Use 720p/1080p HDR upscaling; cropped FSRCNNX fallback is not supported by this probe.")
+                                                  .setMessage(report ?: "16-frame sample not completed. Resume a stationary 720p/1080p HDR-upscaled scene.")
                                                   .setPositiveButton("Close",null).show()
                                           }else handler.postDelayed(this,100L)
                                       }
@@ -2389,18 +2495,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-PairedProbe.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-SpectrumProbe.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-PairedProbe.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-PairedProbe.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-PairedProbe.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-SpectrumProbe.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-SpectrumProbe.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-SpectrumProbe.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-PairedProbe-APK
-          path: dist/Shining-V10-PairedProbe.apk
+          name: Shining-V10-SpectrumProbe-APK
+          path: dist/Shining-V10-SpectrumProbe.apk
