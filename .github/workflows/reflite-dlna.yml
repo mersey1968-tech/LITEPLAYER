@@ -2732,6 +2732,91 @@ jobs:
           p.write_text(s)
           print("RGB10_A2 source capture for HDR 720p/1080p; no changes to tone curves, reconstruction equations, cadence or audio")
           PY
+      - name: Add independent Shining diffuse and contextual highlight profile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"ShiningPresentation.kt";s=p.read_text()
+          s=once(s,"@Volatile var bbc: Boolean = false","@Volatile var bbc: Boolean = false\n    @Volatile var specular: Boolean = false")
+          s=once(s,"(if(ok && bbc && hdr){","(if(ok && specular && hdr){\n                        val loc2=android.opengl.GLES30.glGetUniformLocation(program,\"shiningSpecular\")\n                        val v2=FloatArray(1)\n                        if(loc2>=0)android.opengl.GLES30.glGetUniformfv(program,loc2,v2,0)\n                        if(loc2>=0 && v2[0]>.5f)\"Shining HDR applied\" else \"Shining HDR NOT confirmed\"\n                    }else if(ok && bbc && hdr){")
+          p.write_text(s)
+          p=root/"MainActivity.kt";s=p.read_text()
+          s=once(s,'arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)"), if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)", "Shining HDR"), if (ShiningPresentation.specular) 3 else if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0')
+          s=once(s,"ShiningPresentation.bbc = index == 2","ShiningPresentation.bbc = index == 2\n                                  ShiningPresentation.specular = index == 3")
+          s=once(s,'.putBoolean("shining_bbc", index == 2).apply()','.putBoolean("shining_bbc", index == 2).putBoolean("shining_specular", index == 3).apply()')
+          a='ShiningPresentation.bbc = ShiningPresentation.enhanced && getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_bbc", false)'
+          assert s.count(a)==2
+          s=s.replace(a,a+'\n        ShiningPresentation.specular = ShiningPresentation.enhanced && getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_specular", false)')
+          # Original paused probe is not calibrated for this new profile.
+          s=once(s,"if (ShiningPresentation.bbc) {","if (ShiningPresentation.bbc || ShiningPresentation.specular) {")
+          p.write_text(s)
+          p=root/"BbcLut.kt";s=p.read_text()
+          s=once(s,'val enabled=G.glGetUniformLocation(program,"bbcEnabled")','val enabled=G.glGetUniformLocation(program,"bbcEnabled")\n        G.glUniform1f(G.glGetUniformLocation(program,"shiningSpecular"),if(requested && ShiningPresentation.specular)1f else 0f)')
+          p.write_text(s)
+          # HAnS-inspired low-cost context proxy, not the full trained HAnS model.
+          # Map diffuse luminance with fixed 203-nit white and 1.10 exponent.
+          # Estimate highlight confidence from two spatial neighborhoods;
+          # add a smooth squared-confidence luminance term, not pixel gain.
+          # No history, readback, new render target, or reconstruction modification.
+          glsl=r'''
+              uniform float shiningSpecular;
+              float shLuma(vec3 v) {
+                  return dot(pow(clamp(v,0.,1.),vec3(2.4)),vec3(.2126,.7152,.0722));
+              }
+              float shSample(vec2 q) {
+                  return shLuma(SAMPLE);
+              }
+              vec3 shInvPQ(vec3 v) {
+                  vec3 p=pow(clamp(v,0.,1.),vec3(1./78.84375));
+                  return pow(max(p-vec3(.8359375),vec3(0.))/max(vec3(18.8515625)-18.6875*p,vec3(.000001)),vec3(1./.1593017578125));
+              }
+              vec3 shPQ(vec3 n) {
+                  vec3 p=pow(clamp(n,0.,1.),vec3(.1593017578125));
+                  return pow((.8359375+18.8515625*p)/(1.+18.6875*p),vec3(78.84375));
+              }
+              vec3 shConvert(vec3 rgb) {
+                  vec3 lin=pow(clamp(rgb,0.,1.),vec3(2.4));
+                  float y=dot(lin,vec3(.2126,.7152,.0722));
+                  float base=203.*pow(y,1.10);
+                  float confidence=0.;
+                  if(y>.20) {
+                      vec2 a=vec2(.0025,.00444444);
+                      vec2 b=vec2(.025,.04444444);
+                      float nearY=.25*(shSample(uv+vec2(a.x,0.))+shSample(uv-vec2(a.x,0.))+shSample(uv+vec2(0.,a.y))+shSample(uv-vec2(0.,a.y)));
+                      float farY=.25*(shSample(uv+vec2(b.x,0.))+shSample(uv-vec2(b.x,0.))+shSample(uv+vec2(0.,b.y))+shSample(uv-vec2(0.,b.y)));
+                      float relative=(nearY-farY)/max(nearY,.05);
+                      confidence=smoothstep(.35,.85,nearY)*smoothstep(.12,.60,relative)*smoothstep(.20,.35,y);
+                  }
+                  float target=base+200.*confidence*confidence;
+                  vec3 c;
+                  if(bbcEnabled>.5) {
+                      // Retain BBC linear-light chromaticity, replacing luminance only.
+                      c=shInvPQ(bbcConvert(rgb));
+                  }else{
+                      mat3 m=mat3(.627404,.069097,.016391,.329283,.919540,.088013,.043313,.011362,.895595);
+                      c=max(m*lin,vec3(0.));
+                  }
+                  float cy=dot(c,vec3(.2627,.6780,.0593));
+                  return shPQ(c*(target/(10000.*max(cy,.00000001))));
+              }
+          '''
+          for name in ("Temporal720.kt","Temporal1080.kt","FsrcnnxPipeline.kt"):
+              p=root/name;s=p.read_text()
+              temporal=name!="FsrcnnxPipeline.kt"
+              sample="texture(image,clamp(q,vec2(0.),vec2(1.))).rgb" if temporal else "texture(uVideo,(uMatrix*vec4(clamp(q,vec2(0.),vec2(1.)),0.,1.)).xy).rgb"
+              func="toPQ" if temporal else "sdrToHdr10"
+              a="vec3 "+func+"(vec3 rgb) {\n                if(bbcEnabled>.5)return bbcConvert(rgb);"
+              s=once(s,a,glsl.replace("SAMPLE",sample)+"\n        vec3 "+func+"(vec3 rgb) {\n                if(shiningSpecular>.5)return shConvert(rgb);\n                if(bbcEnabled>.5)return bbcConvert(rgb);")
+              a="bbcLut.apply(present,hdrOutput && ShiningPresentation.bbc)" if temporal else "bbcLut.apply(composite,hdr && ShiningPresentation.bbc)"
+              b="bbcLut.apply(present,hdrOutput && (ShiningPresentation.bbc || ShiningPresentation.specular))" if temporal else "bbcLut.apply(composite,hdr && (ShiningPresentation.bbc || ShiningPresentation.specular))"
+              s=once(s,a,b)
+              p.write_text(s)
+          print("Shining HDR: independent profile; original three profiles and APK identity retained")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
