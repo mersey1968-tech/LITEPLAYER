@@ -2183,7 +2183,8 @@ jobs:
               stage="decoder allocation"; in->dec=avcodec_alloc_context3(avcodec_find_decoder(par->codec_id));
               if(!in->dec){ret=AVERROR(ENOMEM);goto fail;}
               stage="decoder parameters"; ret=avcodec_parameters_to_context(in->dec,par);if(ret<0)goto fail;
-              in->dec->thread_count=2; in->dec->err_recognition=AV_EF_EXPLODE;
+              in->dec->thread_count=2; in->dec->pkt_timebase=in->fmt->streams[in->stream]->time_base;
+              in->dec->err_recognition=AV_EF_EXPLODE;
               stage="decoder initialization";ret=avcodec_open2(in->dec,avcodec_find_decoder(par->codec_id),0);if(ret<0)goto fail;
               return (jlong)(intptr_t)in;
           fail: if(!open_error[0]){char why[128];av_strerror(ret,why,sizeof(why));snprintf(open_error,sizeof(open_error),"%s: %s (%d)",stage,why,ret);}
@@ -2199,34 +2200,60 @@ jobs:
               if(p==0)return (v*1023+127)/255;
               return (int)lrint(512+(v-128)*1023.0/255.0);
           }
-          JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_seekFrame(JNIEnv *e,jobject self,jlong ptr,jlong target) {
-              Input *in=(Input*)(intptr_t)ptr; AVStream *st=in->fmt->streams[in->stream];
+          static int reset_analyser_decoder(Input *in,int recovery){
+              AVStream *st=in->fmt->streams[in->stream];
+              const AVCodec *codec=avcodec_find_decoder(st->codecpar->codec_id);
+              if(!codec)return AVERROR_DECODER_NOT_FOUND;
+              AVCodecContext *fresh=avcodec_alloc_context3(codec);
+              if(!fresh)return AVERROR(ENOMEM);
+              int ret=avcodec_parameters_to_context(fresh,st->codecpar);
+              if(ret>=0){
+                  fresh->thread_count=2;fresh->pkt_timebase=st->time_base;
+                  fresh->err_recognition=(recovery && st->codecpar->codec_id==AV_CODEC_ID_H264)?AV_EF_CAREFUL:AV_EF_EXPLODE;
+                  ret=avcodec_open2(fresh,codec,0);
+              }
+              if(ret<0){avcodec_free_context(&fresh);return ret;}
+              avcodec_free_context(&in->dec);in->dec=fresh;return 0;
+          }
+          static jintArray analyser_seek_attempt(JNIEnv *e,Input *in,jlong target,int recovery) {
+              AVStream *st=in->fmt->streams[in->stream];
               av_frame_free(&in->reference[0]); av_frame_free(&in->reference[1]);
-              int64_t ts=av_rescale_q(target,AV_TIME_BASE_Q,st->time_base);
+              int64_t seek_us=target;
+              if(recovery)seek_us=target>30000000?target-30000000:0;
+              int64_t ts=av_rescale_q(seek_us,AV_TIME_BASE_Q,st->time_base);
               if(st->start_time!=AV_NOPTS_VALUE) ts+=st->start_time;
               open_error[0]=0;
               int seekret=av_seek_frame(in->fmt,in->stream,ts,AVSEEK_FLAG_BACKWARD);
               if(seekret<0)seekret=avformat_seek_file(in->fmt,in->stream,INT64_MIN,ts,ts,0);
               if(seekret<0){char why[128];av_strerror(seekret,why,sizeof(why));snprintf(open_error,sizeof(open_error),"seek: %s (%d)",why,seekret);return 0;}
-              avcodec_flush_buffers(in->dec);
+              if(recovery){int rr=reset_analyser_decoder(in,1);if(rr<0){snprintf(open_error,sizeof(open_error),"decoder reset: %d",rr);return 0;}}
+              else avcodec_flush_buffers(in->dec);
               AVPacket *p=av_packet_alloc(); AVFrame *f=av_frame_alloc(); jintArray result=0; AVFrame *first=0; jint *saved=0; int savedk=0; int64_t firstus=0;
               if(!p||!f) goto done2;
               int video=0, decoded=0, rejected_time=0, rejected_corrupt=0, readret=0;
+              int produced=0,no_ts=0,senderr=0,recverr=0,lastsend=0,lastrecv=0,keys=0,pending=0;
               int64_t lastus=0;
-              for(int n=0;n<20000 && video<2400;n++){
-                  readret=av_read_frame(in->fmt,p);if(readret<0)break;
-                  if(p->stream_index!=in->stream){av_packet_unref(p);continue;}
-                  video++;
-                  int ret=avcodec_send_packet(in->dec,p); av_packet_unref(p);
-                  if(ret<0 && ret!=AVERROR(EAGAIN)) continue;
-                  while(avcodec_receive_frame(in->dec,f)==0){
+              for(int n=0;n<24000 && (video<3600||pending);n++){
+                  if(!pending){
+                      readret=av_read_frame(in->fmt,p);if(readret<0)break;
+                      if(p->stream_index!=in->stream){av_packet_unref(p);continue;}
+                      video++;if(p->flags&AV_PKT_FLAG_KEY)keys++;
+                  }
+                  int ret=avcodec_send_packet(in->dec,p);
+                  pending=(ret==AVERROR(EAGAIN));
+                  if(!pending)av_packet_unref(p);
+                  if(ret<0 && !pending){senderr++;lastsend=ret;continue;}
+                  int recv=0, before=produced;
+                  while((recv=avcodec_receive_frame(in->dec,f))==0){
+                      produced++;
                       int64_t t=f->best_effort_timestamp;
-                      if(t==AV_NOPTS_VALUE) continue;
+                      if(t==AV_NOPTS_VALUE)t=f->pts;
+                      if(t==AV_NOPTS_VALUE){no_ts++;continue;}
                       if(st->start_time!=AV_NOPTS_VALUE)t-=st->start_time;
                       int64_t us=av_rescale_q(t,st->time_base,AV_TIME_BASE_Q);
                       decoded++;lastus=us;
                       if(us<target-15000000){rejected_time++;continue;}
-                      if(us>target+15000000){rejected_time++;if(us>target+17000000)break;continue;}
+                      if(us>target+15000000){rejected_time++;goto done2;}
                       if(f->flags & AV_FRAME_FLAG_CORRUPT || f->decode_error_flags){rejected_corrupt++;continue;}
                       int trc=f->color_trc==AVCOL_TRC_UNSPECIFIED?st->codecpar->color_trc:f->color_trc;
                       int sp=f->colorspace==AVCOL_SPC_UNSPECIFIED?st->codecpar->color_space:f->colorspace;
@@ -2308,9 +2335,22 @@ jobs:
                       }
                       saved=a;savedk=k;firstus=us;first=av_frame_clone(f);if(!first)goto done2;
                   }
+                  if(recv<0 && recv!=AVERROR(EAGAIN) && recv!=AVERROR_EOF){recverr++;lastrecv=recv;}
+                  if(pending && produced==before && recv==AVERROR(EAGAIN))break;
               }
-              if(!saved)snprintf(open_error,sizeof(open_error),"read=%d video=%d decoded=%d time=%d corrupt=%d last=%llds",readret,video,decoded,rejected_time,rejected_corrupt,(long long)(lastus/1000000));
+              if(!saved)snprintf(open_error,sizeof(open_error),"codec=%s v=%d key=%d frames=%d noTS=%d send=%d/%d recv=%d/%d time=%d bad=%d last=%lld read=%d",avcodec_get_name(st->codecpar->codec_id),video,keys,produced,no_ts,senderr,lastsend,recverr,lastrecv,rejected_time,rejected_corrupt,(long long)(lastus/1000000),readret);
           done2: if(saved && first) in->reference[0]=av_frame_clone(first); if(saved){result=(*e)->NewIntArray(e,savedk);if(result)(*e)->SetIntArrayRegion(e,result,0,savedk,saved);av_free(saved);}av_frame_free(&first); av_packet_free(&p);av_frame_free(&f);return result;
+          }
+          JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_seekFrame(JNIEnv *e,jobject self,jlong ptr,jlong target){
+              Input *in=(Input*)(intptr_t)ptr;
+              jintArray result=analyser_seek_attempt(e,in,target,0);
+              if(result || in->fmt->streams[in->stream]->codecpar->codec_id!=AV_CODEC_ID_H264)return result;
+              char initial[256];snprintf(initial,sizeof(initial),"%s",open_error);
+              result=analyser_seek_attempt(e,in,target,1);
+              if(!result){char second[256];snprintf(second,sizeof(second),"%s",open_error);snprintf(open_error,sizeof(open_error),"initial: %.112s; recovery: %.112s",initial,second);}
+              // Restore strict decoder mode for the next sampling position.
+              if(reset_analyser_decoder(in,0)<0 && !result)snprintf(open_error,sizeof(open_error),"decoder restore failed");
+              return result;
           }
           JNIEXPORT jintArray JNICALL Java_com_example_liteplayer_HdrAnalyser_referencePixels(JNIEnv *e,jobject self,jlong ptr,jint which) {
               Input *in=(Input*)(intptr_t)ptr;
@@ -2718,18 +2758,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V10-SeekFix.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/HdrAnalyser-V10-AVC.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/HdrAnalyser-V10-SeekFix.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V10-SeekFix.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V10-SeekFix.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/HdrAnalyser-V10-AVC.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/HdrAnalyser-V10-AVC.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/HdrAnalyser-V10-AVC.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: HdrAnalyser-V10-SeekFix-APK
-          path: dist/HdrAnalyser-V10-SeekFix.apk
+          name: HdrAnalyser-V10-AVC-APK
+          path: dist/HdrAnalyser-V10-AVC.apk
