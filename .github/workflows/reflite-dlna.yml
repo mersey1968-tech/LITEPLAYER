@@ -2000,17 +2000,17 @@ jobs:
               lines.append('    }')
           lines.append('}')
           glsl='\n'.join(lines)
-          # V15: requested 160-nit fixed pointwise shoulder above 65 SDR nits.
+          # V16: requested 120-nit fixed pointwise shoulder above 65 SDR nits.
           # The original V10 curve is retained exactly below the knee.
           # No spatial samples, no V11 term, and no scene adaptation.
-          def v15(x):
-              return evaluate(x)+160.*max(0.,(x-65.)/35.)**2
+          def v16(x):
+              return evaluate(x)+120.*max(0.,(x-65.)/35.)**2
           prev=-1.
           max_slope=0.
           max_mid_slope=0.
           for i in range(100001):
               x=i/1000.
-              y=v15(x)
+              y=v16(x)
               assert math.isfinite(y) and y>=prev-1e-8
               if x<=65.: assert y==evaluate(x)
               if i:
@@ -2018,10 +2018,10 @@ jobs:
                   max_slope=max(max_slope,slope)
                   if 70.<=x<=95.: max_mid_slope=max(max_mid_slope,slope)
               prev=y
-          assert abs(prev-421.151004122)<1e-6
-          assert max_slope<12.
-          glsl+='\nfloat shiningV15Nits(float x) {\n    float t=clamp((x-65.)/35.,0.,1.);\n    return shining144Nits(x)+160.*t*t;\n}\n'
-          print("V15: 100001 monotone samples; unchanged through 65 SDR nits; peak",prev,"maximum slope",max_slope,"70-95 slope",max_mid_slope)
+          assert abs(prev-381.151004122)<1e-6
+          assert max_slope<10.
+          glsl+='\nfloat shiningV16Nits(float x) {\n    float t=clamp((x-65.)/35.,0.,1.);\n    return shining144Nits(x)+120.*t*t;\n}\n'
+          print("V16: 100001 monotone samples; unchanged through 65 SDR nits; peak",prev,"maximum slope",max_slope,"70-95 slope",max_mid_slope)
           for name,u,func in [('Temporal720.kt','enhanced','toPQ'),('Temporal1080.kt','enhanced','toPQ'),('FsrcnnxPipeline.kt','uShiningEnhanced','sdrToHdr10')]:
               p=root/name;s=p.read_text()
               anchor='vec3 '+func+'(vec3 rgb) {'
@@ -2031,7 +2031,7 @@ jobs:
               # Actual generated indentation can differ; match the exact semantics.
               import re
               pattern=r'float spec=smoothstep\(\.50,1\.,y\);\s*float gain=203\.\+mix\(397\.\*knee\*knee,379\.445\*spec\*spec,'+u+r'\);'
-              replacement='float gain=203.+397.*knee*knee;\n            if ('+u+'>.5) { gain=y>0.0000001 ? shiningV15Nits(100.*y)/y : 164.9818125; }'
+              replacement='float gain=203.+397.*knee*knee;\n            if ('+u+'>.5) { gain=y>0.0000001 ? shiningV16Nits(100.*y)/y : 164.9818125; }'
               s,n=re.subn(pattern,lambda _:replacement,s)
               assert n==1,(name,'gain',n)
               # Preserve SDR-only presentation. Disable the older gamma-domain
@@ -2041,7 +2041,7 @@ jobs:
               s,n=re.subn(pattern,lambda _: 'if ('+u+'>.5 && '+gate+') {\n                  float t=clamp(',s)
               assert n==1,(name,'old remaster',n)
               p.write_text(s)
-          print("Shining V15: pointwise shader installed in all three HDR paths; peak",v15(100.))
+          print("Shining V16: pointwise shader installed in all three HDR paths; peak",v16(100.))
           PY
       - name: Repair 1080p display readiness retry without changing picture processing
         run: |
@@ -2218,18 +2218,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V15.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-Calibrated-V16.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-Calibrated-V15.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V15.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V15.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-Calibrated-V16.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-Calibrated-V16.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-Calibrated-V16.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-Calibrated-V15-APK
-          path: dist/Shining-Calibrated-V15.apk
+          name: Shining-Calibrated-V16-APK
+          path: dist/Shining-Calibrated-V16.apk
