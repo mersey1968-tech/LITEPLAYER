@@ -2206,6 +2206,7 @@ jobs:
           internal object HighlightProbe {
               @Volatile var pending = false
               @Volatile var report: String? = null
+              @Volatile var preview: android.graphics.Bitmap? = null
               private val segments = arrayOf(
                   doubleArrayOf(0.,.016,-.000226255,-.000170835,.026397090,0.),
                   doubleArrayOf(.016,.057,-.001820936,-.000206742,.065027678,.026),
@@ -2272,7 +2273,7 @@ jobs:
               // Diagnostic-only 64x64 windowed FFT. Common spatial frequency
               // bands in cycles per picture height, excluding DC and >360.
               private val n=64
-              private val frames=16
+              private val frames=1
               @Volatile private var request=0
               private var collecting=0
               private var stamp=Long.MIN_VALUE
@@ -2284,6 +2285,7 @@ jobs:
               fun start(){
                   pending=false
                   report=null
+                  preview=null
                   request++
                   pending=true
               }
@@ -2378,10 +2380,10 @@ jobs:
                       try{
                           val bins=bands(h)
                           val first=batch.first().first()
-                          val out=StringBuilder(path+" "+batch.size+" distinct frames\\n")
+                          val out=StringBuilder(path+" paused frame; TL / TR / MR patches below\\n")
                           out.append("Capture "+(if(first.src.packed)"10" else "8")+" / recon "+(if(first.rec.packed)"10" else "8")+" bit\\n")
                           out.append("Bands cycles/picture height: 30-90 / 90-180 / 180-360\\n")
-                          out.append("S/R RMS nits; F/E predicted PQ RMS; rho S/R unaligned\\n")
+                          out.append("S/R RMS nits; F/E predicted neutral PQ RMS\\n")
                           for(k in batch.first().indices){
                               val stats=Array(4){Stats(bins)}
                               var mean=0.0
@@ -2397,11 +2399,31 @@ jobs:
                               out.append(batch.first()[k].name+" mean "+fmt(mean/batch.size)+" nits\\n")
                               for(b in 0..2){
                                   out.append(arrayOf("C","M","F")[b]+" "+fmt(stats[0].rms(b))+"/"+fmt(stats[1].rms(b))+
-                                      " PQ "+fmt(stats[2].rms(b))+"/"+fmt(stats[3].rms(b))+
-                                      " rho "+stats[0].rho(b)+"/"+stats[1].rho(b)+"\\n")
+                                      " PQ "+fmt(stats[2].rms(b))+"/"+fmt(stats[3].rms(b))+"\\n")
                               }
                           }
-                          if(request==id)report=out.toString()
+                          // Display the actual captured source patches in TL/TR/MR order.
+                          val pixels=IntArray(n*3*n)
+                          for(k in batch.first().indices){
+                              val src=batch.first()[k].src
+                              for(y in 0 until n)for(x in 0 until n){
+                                  val i=(n-1-y)*n+x
+                                  val red:Int;val green:Int;val blue:Int
+                                  if(src.packed){
+                                      val p=src.buf.getInt(i*4)
+                                      red=((p and 1023)*255+511)/1023
+                                      green=(((p ushr 10) and 1023)*255+511)/1023
+                                      blue=(((p ushr 20) and 1023)*255+511)/1023
+                                  }else{
+                                      red=src.buf.get(i*4).toInt() and 255
+                                      green=src.buf.get(i*4+1).toInt() and 255
+                                      blue=src.buf.get(i*4+2).toInt() and 255
+                                  }
+                                  pixels[y*n*3+k*n+x]=android.graphics.Color.rgb(red,green,blue)
+                              }
+                          }
+                          val image=android.graphics.Bitmap.createBitmap(pixels,n*3,n,android.graphics.Bitmap.Config.ARGB_8888)
+                          if(request==id){preview=image;report=out.toString()}
                       }catch(t:Throwable){if(request==id)report="Spectrum analysis failed: "+(t.message ?: t.javaClass.simpleName)}
                   }.start()
               }
@@ -2456,29 +2478,39 @@ jobs:
           p=root/"MainActivity.kt";s=p.read_text()
           a='val items = arrayOf("Rewind: '+chr(36)+'{seekBackSeconds}s", "Forward: '+chr(36)+'{seekForwardSeconds}s", "Diagnostics")'
           assert s.count(a)==1,"settings menu"
-          s=s.replace(a,a[:-1]+', "Highlight probe (16-frame spectrum)")')
+          s=s.replace(a,a[:-1]+', "Highlight probe (paused spectrum)")')
           a='val key = if (which == 0) "seekBack" else "seekForward"'
           assert s.count(a)==1
           s=s.replace(a,'''if (which == 3) {
                               val view = scalerView
                               val active = player
-                              if (view == null || active == null) {
-                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Play a stationary 720p or 1080p SDR-to-HDR scene.").setPositiveButton("OK",null).show()
+                              if (view == null || active == null || active.playWhenReady) {
+                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Pause a 720p or 1080p SDR-to-HDR scene first.").setPositiveButton("OK",null).show()
                               } else {
                                   HighlightProbe.start()
-                                  android.widget.Toast.makeText(this,"Spectrum: play a stationary scene for 16 frames",android.widget.Toast.LENGTH_LONG).show()
                                   view.requestRender()
                                   val handler=android.os.Handler(android.os.Looper.getMainLooper())
-                                  val deadline=android.os.SystemClock.uptimeMillis()+30000L
+                                  val deadline=android.os.SystemClock.uptimeMillis()+10000L
                                   handler.post(object:Runnable{
                                       override fun run(){
                                           if(isFinishing || isDestroyed){HighlightProbe.pending=false;return}
                                           val report=HighlightProbe.report
                                           if(report!=null || android.os.SystemClock.uptimeMillis()>=deadline){
                                               HighlightProbe.pending=false
-                                              AlertDialog.Builder(this@MainActivity).setTitle("Highlight probe")
-                                                  .setMessage(report ?: "16-frame sample not completed. Resume a stationary 720p/1080p HDR-upscaled scene.")
-                                                  .setPositiveButton("Close",null).show()
+                                              val dialog=AlertDialog.Builder(this@MainActivity).setTitle("Highlight probe")
+                                                  .setMessage(report ?: "Paused frame not captured. Use 720p/1080p HDR upscaling.")
+                                                  .setPositiveButton("Close",null)
+                                              if(report!=null){
+                                                  HighlightProbe.preview?.let { bmp ->
+                                                      val previewView=android.widget.ImageView(this@MainActivity)
+                                                      previewView.setImageBitmap(bmp)
+                                                      previewView.scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                                                      val holder=android.widget.LinearLayout(this@MainActivity)
+                                                      holder.addView(previewView,android.widget.LinearLayout.LayoutParams(-1,(56*resources.displayMetrics.density).toInt()))
+                                                      dialog.setView(holder)
+                                                  }
+                                              }
+                                              dialog.show()
                                           }else handler.postDelayed(this,100L)
                                       }
                                   })
@@ -2495,18 +2527,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-SpectrumProbe.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-PausedSpectrum.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-SpectrumProbe.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-SpectrumProbe.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-SpectrumProbe.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-PausedSpectrum.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-PausedSpectrum.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-PausedSpectrum.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-SpectrumProbe-APK
-          path: dist/Shining-V10-SpectrumProbe.apk
+          name: Shining-V10-PausedSpectrum-APK
+          path: dist/Shining-V10-PausedSpectrum.apk
