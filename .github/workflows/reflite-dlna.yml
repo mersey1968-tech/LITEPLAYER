@@ -2805,6 +2805,33 @@ jobs:
               p.write_text(s)
           print("Shining HDR: direct 2019 moment-calibrated profile; original three profiles and APK identity retained")
           PY
+      - name: Simplify public picture profile menu and migrate defaults
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("proj/app/src/main/java/com/example/liteplayer")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"MainActivity.kt";s=p.read_text()
+          s=once(s,'arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)", "Shining HDR"), if (ShiningPresentation.specular) 3 else if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source Faithful", "Shining HDR (Recommended)"), if (ShiningPresentation.specular) 1 else 0')
+          s=once(s,'ShiningPresentation.bbc = index == 2','ShiningPresentation.bbc = false')
+          s=once(s,'ShiningPresentation.specular = index == 3','ShiningPresentation.specular = index == 1')
+          s=once(s,'.putBoolean("shining_bbc", index == 2).putBoolean("shining_specular", index == 3)','.putBoolean("shining_bbc", false).putBoolean("shining_specular", index == 1)')
+          old='ShiningPresentation.bbc = ShiningPresentation.enhanced && getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_bbc", false)'
+          assert s.count(old)==2
+          s=s.replace(old,'ShiningPresentation.bbc = false')
+          old='ShiningPresentation.specular = ShiningPresentation.enhanced && getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_specular", false)'
+          assert s.count(old)==2
+          s=s.replace(old,'ShiningPresentation.specular = ShiningPresentation.enhanced')
+          assert s.count('arrayOf("Source Faithful", "Shining HDR (Recommended)")')==1
+          assert s.count('ShiningPresentation.specular = ShiningPresentation.enhanced')==2
+          p.write_text(s)
+          p=root/"ShiningPresentation.kt";s=p.read_text()
+          s=once(s,'@Volatile var specular: Boolean = false','@Volatile var specular: Boolean = true')
+          p.write_text(s)
+          print("Two public profiles; fresh install Shining; existing Faithful retained; old Enhanced/BBC migrate to Shining. No shader changes.")
+          PY
       - name: Build Reflite APK
         working-directory: proj
         run: gradle assembleDebug --no-daemon
@@ -2826,3 +2853,23 @@ jobs:
         with:
           name: Shining-V10-Precision-APK
           path: dist/Shining-V10-Precision.apk
+  publish_shining_v10_2:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-shining-v10.2]')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shining-V10-Precision-APK
+          path: dist
+      - name: Publish verified APK to a new release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test -s dist/Shining-V10-Precision.apk
+          gh release create shining-v10.2 dist/Shining-V10-Precision.apk --target "$GITHUB_SHA" --title "Shining V10.2 - Reference HDR" --notes "Simplified Source Faithful and Shining HDR profiles. Shining HDR is based on measured luminance statistics from the 2019 SDR and HDR editions of The Shining. Existing reconstruction, motion and audio paths retained. Native HDR10 and Dolby Vision bypass remain unchanged."
+          gh release view shining-v10.2 --json tagName,isDraft,assets,url
