@@ -2521,99 +2521,176 @@ jobs:
           p.write_text(s)
           print("Paused-frame probe staged; no change to playback rendering.")
           PY
-      - name: Add isolated 720p coarse contrast recovery profile
+      - name: Add published BBC v1.8 display upmapping LUTs
         run: |
+          set -eu
           python3 - <<'PY'
           from pathlib import Path
+          import urllib.request, hashlib, struct, base64, math
           root=Path("proj/app/src/main/java/com/example/liteplayer")
+          assets=Path("proj/app/src/main/assets/bbc-luts")
+          assets.mkdir(parents=True,exist_ok=True)
+          rev="dd2744578d64f1a0d0b9f2eb58276ffa10cc4895"
+          base="https://raw.githubusercontent.com/bbc/bbc_hdr_television_production_luts/"+rev+"/"
+          directory="LUT_files/CUBE_LUT_files/BBC_LUT_Release_v1-8_Grouped_2026-09-16/Primary_Conversions_Post-Production_Type_I_Nominal_Range/"
+          def get(path,sha):
+              data=urllib.request.urlopen(base+path,timeout=60).read()
+              assert hashlib.sha1(("blob "+str(len(data))+"\0").encode()+data).hexdigest()==sha,path
+              return data
+          specs=[
+              ("5a_BT709_HLG_Type1_Display_UpMapping_nocomp-v1-8-cicp.cube","b09adfc3ffd6131e12b9d6a3772f2825a64670bd"),
+              ("7a_HLG_PQ1000_Type1_Transcode_nocomp-v1-8-cicp.cube","90c20ed95192dc274fe26fb9fdd4882210844e1f")
+          ]
+          (assets/"LICENSE").write_bytes(get("LICENSE","261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64"))
+          encoded=[];tables=[];headers=[]
+          for filename,sha in specs:
+              raw=get(directory+filename,sha).decode()
+              assert "LUT_3D_SIZE 33" in raw
+              assert "EXTENDED PROCESSING RANGE: 0" in raw
+              entries=[]
+              for line in raw.splitlines():
+                  p=line.split()
+                  if len(p)!=3 or line.lstrip().startswith("#"):continue
+                  try: v=tuple(map(float,p))
+                  except ValueError:continue
+                  assert all(math.isfinite(x) and 0<=x<=1 for x in v)
+                  entries.append(v)
+              assert len(entries)==33**3,(filename,len(entries))
+              tables.append(entries)
+              headers.append(raw[:raw.index("LUT_3D_SIZE")])
+              binary=b"".join(struct.pack("<4e",*v,1.) for v in entries)
+              encoded.append(base64.b64encode(binary).decode())
+          (assets/"NOTICE.txt").write_text("BBC HDR Television Production LUTs v1.8, Apache-2.0.\nPinned source: "+base+"\nOriginal 5a and 7a tables, converted to RGBA half floats for GPU sampling. No change to LUT values except half-float quantization.\n"+"\n".join(headers))
+          def sample(t,rgb):
+              q=[max(0,min(32,v*32)) for v in rgb]
+              ij=[min(31,int(v)) for v in q];f=[v-i for v,i in zip(q,ij)]
+              return tuple(sum(t[(ij[2]+z)*1089+(ij[1]+y)*33+ij[0]+x][c] *
+                  (f[0] if x else 1-f[0])*(f[1] if y else 1-f[1])*(f[2] if z else 1-f[2])
+                  for x in (0,1) for y in (0,1) for z in (0,1)) for c in range(3))
+          def curve(y):
+              g=(y/100)**(1/2.4)
+              return sample(tables[1],sample(tables[0],(g,g,g)))[0]
+          def nits(p):
+              a=p**(1/78.84375)
+              return 10000*(max(a-.8359375,0)/(18.8515625-18.6875*a))**(1/.1593017578125)
+          prev=-1
+          for k in range(1001):
+              v=curve(k/10)
+              assert v>=prev-1e-6,(k,v,prev)
+              prev=v
+          for y in (0,10,50,59.67,60.14,64.59,92.62,100):
+              slope=1023*(curve(min(100,y+.01))-curve(max(0,y-.01)))/(min(100,y+.01)-max(0,y-.01))
+              print("BBC neutral SDR",y,"HDR nits",round(nits(curve(y)),4),"PQ code/nit",round(slope,4))
+          def chunks(data):
+              return "arrayOf(\n"+",\n".join('"'+data[i:i+12000]+'"' for i in range(0,len(data),12000))+"\n)"
+          kotlin=r'''package com.example.liteplayer
+          import android.opengl.GLES30 as G
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+
+          internal class BbcLut {
+              private var ids=IntArray(2)
+              private var failed=false
+              fun apply(program:Int,requested:Boolean):Boolean {
+                  val enabled=G.glGetUniformLocation(program,"bbcEnabled")
+                  // Samplers of different types must never share a texture unit.
+                  if(enabled<0)return false
+                  G.glUniform1i(G.glGetUniformLocation(program,"bbcUp"),5)
+                  G.glUniform1i(G.glGetUniformLocation(program,"bbcPq"),6)
+                  if(requested && !failed && ids[0]==0) {
+                      try {
+                          G.glGenTextures(2,ids,0)
+                          check(ids.all{it!=0})
+                          for(i in 0..1){
+                              val data=android.util.Base64.decode((if(i==0) BbcTables.up else BbcTables.pq).joinToString(""),android.util.Base64.DEFAULT)
+                              check(data.size==33*33*33*8)
+                              val buf=ByteBuffer.allocateDirect(data.size).order(ByteOrder.nativeOrder())
+                              buf.put(data);buf.position(0)
+                              G.glActiveTexture(G.GL_TEXTURE0+5+i)
+                              G.glBindTexture(G.GL_TEXTURE_3D,ids[i])
+                              G.glTexParameteri(G.GL_TEXTURE_3D,G.GL_TEXTURE_MIN_FILTER,G.GL_LINEAR)
+                              G.glTexParameteri(G.GL_TEXTURE_3D,G.GL_TEXTURE_MAG_FILTER,G.GL_LINEAR)
+                              G.glTexParameteri(G.GL_TEXTURE_3D,G.GL_TEXTURE_WRAP_S,G.GL_CLAMP_TO_EDGE)
+                              G.glTexParameteri(G.GL_TEXTURE_3D,G.GL_TEXTURE_WRAP_T,G.GL_CLAMP_TO_EDGE)
+                              G.glTexParameteri(G.GL_TEXTURE_3D,G.GL_TEXTURE_WRAP_R,G.GL_CLAMP_TO_EDGE)
+                              G.glTexImage3D(G.GL_TEXTURE_3D,0,G.GL_RGBA16F,33,33,33,0,G.GL_RGBA,G.GL_HALF_FLOAT,buf)
+                              check(G.glGetError()==G.GL_NO_ERROR){"BBC 3D texture upload failed"}
+                          }
+                      }catch(t:Throwable){
+                          close();failed=true
+                          android.util.Log.w("BbcLut","BBC LUT unavailable; original Enhanced retained",t)
+                      }
+                  }
+                  val on=requested && !failed && ids.all{it!=0}
+                  if(on){
+                      for(i in 0..1){
+                          G.glActiveTexture(G.GL_TEXTURE0+5+i)
+                          G.glBindTexture(G.GL_TEXTURE_3D,ids[i])
+                      }
+                  }
+                  G.glActiveTexture(G.GL_TEXTURE0)
+                  G.glUniform1f(enabled,if(on)1f else 0f)
+                  return on
+              }
+              fun close(){if(ids.any{it!=0})G.glDeleteTextures(2,ids,0);ids=IntArray(2)}
+          }
+          private object BbcTables {
+              val up by lazy { UP_DATA }
+              val pq by lazy { PQ_DATA }
+          }
+          '''
+          (root/"BbcLut.kt").write_text(kotlin.replace("UP_DATA",chunks(encoded[0])).replace("PQ_DATA",chunks(encoded[1])))
           def once(s,a,b):
               assert s.count(a)==1,(a,s.count(a))
               return s.replace(a,b,1)
           p=root/"ShiningPresentation.kt";s=p.read_text()
-          s=once(s,"@Volatile var enhanced: Boolean = true","@Volatile var enhanced: Boolean = true\n    @Volatile var coarseRecovery: Boolean = false")
-          p.write_text(s)
+          s=once(s,"@Volatile var enhanced: Boolean = true","@Volatile var enhanced: Boolean = true\n    @Volatile var bbc: Boolean = false")
+          a='(if(ok)(if(enhanced)"Enhanced applied" else "Faithful applied") else "Profile uniform NOT confirmed")'
+          b='''(if(ok && bbc && hdr){
+                          val bbcLoc=android.opengl.GLES30.glGetUniformLocation(program,"bbcEnabled")
+                          val bbcValue=FloatArray(1)
+                          if(bbcLoc>=0) android.opengl.GLES30.glGetUniformfv(program,bbcLoc,bbcValue,0)
+                          if(bbcLoc>=0 && bbcValue[0]>.5f)"BBC LUT applied" else "BBC unavailable; Enhanced fallback"
+                      }else if(ok)(if(enhanced)"Enhanced applied" else "Faithful applied") else "Profile uniform NOT confirmed")'''
+          s=once(s,a,b);p.write_text(s)
           p=root/"MainActivity.kt";s=p.read_text()
-          s=once(s,'arrayOf("Source faithful", "Enhanced"), if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source faithful", "Enhanced (V10.1)", "Coarse recovery (720p HDR)"), if (ShiningPresentation.coarseRecovery) 2 else if (ShiningPresentation.enhanced) 1 else 0')
-          s=once(s,'ShiningPresentation.enhanced = index == 1','ShiningPresentation.enhanced = index != 0\n                                  ShiningPresentation.coarseRecovery = index == 2')
-          s=once(s,'prefs.edit().putBoolean("shining_enhanced", index == 1).apply()','prefs.edit().putBoolean("shining_enhanced", index != 0).putBoolean("shining_coarse", index == 2).apply()')
+          s=once(s,'arrayOf("Source faithful", "Enhanced"), if (ShiningPresentation.enhanced) 1 else 0','arrayOf("Source faithful", "Enhanced (V10.1)", "BBC HDR (5a + 7a)"), if (ShiningPresentation.bbc) 2 else if (ShiningPresentation.enhanced) 1 else 0')
+          s=once(s,'ShiningPresentation.enhanced = index == 1','ShiningPresentation.enhanced = index != 0\n                                  ShiningPresentation.bbc = index == 2')
+          s=once(s,'prefs.edit().putBoolean("shining_enhanced", index == 1).apply()','prefs.edit().putBoolean("shining_enhanced", index != 0).putBoolean("shining_bbc", index == 2).apply()')
           a='ShiningPresentation.enhanced = getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_enhanced", true)'
           assert s.count(a)==2
-          s=s.replace(a,a+'\n        ShiningPresentation.coarseRecovery = getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_coarse", false) && ShiningPresentation.enhanced')
-          s=once(s,'if (which == 3) {\n','if (which == 3) {\n                              if (ShiningPresentation.coarseRecovery) {\n                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Select original Enhanced or Faithful for this baseline-only probe.").setPositiveButton("OK",null).show()\n                                  return@setItems\n                              }\n')
+          s=s.replace(a,a+'\n        ShiningPresentation.bbc = ShiningPresentation.enhanced && getSharedPreferences("reflite_video", MODE_PRIVATE).getBoolean("shining_bbc", false)')
+          s=once(s,'if (which == 3) {\n','if (which == 3) {\n                              if (ShiningPresentation.bbc) {\n                                  AlertDialog.Builder(this).setTitle("Highlight probe").setMessage("Baseline-only measurement. Select Enhanced or Faithful first.").setPositiveButton("OK",null).show()\n                                  return@setItems\n                              }\n')
           p.write_text(s)
-          p=root/"Temporal720.kt";s=p.read_text()
-          # Reuse the original calibrated curve, not a new inverse tone curve.
-          a=s.index("float shining144Nits(float x)")
-          b=s.index("vec3 toPQ(vec3 rgb)",a)
-          curve=s[a:b]
-          shader=r'''#version 300 es
-            precision highp float;
-            in vec2 uv;
-            out vec4 color;
-            uniform sampler2D inputImage;
-            float luminance(vec2 q){
-                vec3 r=pow(clamp(texture(inputImage,q).rgb,0.,1.),vec3(2.4));
-                return dot(r,vec3(.2126,.7152,.0722));
-            }
-            // Two normalized 3x3 binomial averages. Source-height units:
-            // sigma approximately 2.0 and 6.0 native pixels.
-            float blur(float d){
-                vec2 t=vec2(d/1280.,d/720.);
-                float v=0.;
-                for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
-                    float weight=(i==0?2.:1.)*(j==0?2.:1.);
-                    v+=weight*luminance(uv+vec2(float(i),float(j))*t);
-                }
-                return v/16.;
-            }
-          '''+curve+r'''
-            float faithful(float y){
-                float k=smoothstep(.45,1.,y);
-                return y*(203.+397.*k*k);
-            }
-            float pq(float n){
-                float t=pow(max(n,0.)/10000.,.1593017578125);
-                return pow((.8359375+18.8515625*t)/(1.+18.6875*t),78.84375);
-            }
-            float invpq(float q){
-                float t=pow(clamp(q,0.,1.),1./78.84375);
-                return 10000.*pow(max(t-.8359375,0.)/max(18.8515625-18.6875*t,1e-6),1./.1593017578125);
-            }
-            void main(){
-                float fine=blur(2.82842712);
-                float broad=blur(8.48528137);
-                float ef=shining144Nits(100.*fine),eb=shining144Nits(100.*broad);
-                float missing=(pq(faithful(fine))-pq(faithful(broad)))-(pq(ef)-pq(eb));
-                // Half recovery of the missing band contrast. Limit to low
-                // contrast highlight texture and leave bright flat fields alone.
-                float gate=smoothstep(.45,.53,broad)*(1.-smoothstep(.70,.76,broad));
-                gate*=1.-smoothstep(.025,.065,abs(fine-broad));
-                float d=invpq(pq(ef)+.5*missing*gate)-ef;
-                color=vec4(clamp(d,-2.,2.),0.,0.,1.);
+          # CUBE order is R fastest; GL texture x=R, y=G, z=B.
+          # Type I CICP is nominal full-scale RGB; texel-center coordinate correction.
+          glsl='''uniform float bbcEnabled;
+            uniform highp sampler3D bbcUp;
+            uniform highp sampler3D bbcPq;
+            vec3 bbcConvert(vec3 rgb){
+                vec3 hlg=texture(bbcUp,clamp(rgb,0.,1.)*(32./33.)+vec3(.5/33.)).rgb;
+                return texture(bbcPq,clamp(hlg,0.,1.)*(32./33.)+vec3(.5/33.)).rgb;
             }
           '''
-          s=once(s,"    private fun target(", '    private val recoveryProgram=program("""'+shader+'""")\n    private val recoverySampler=G.glGetUniformLocation(recoveryProgram,"inputImage")\n    private val recoveryEnabled=G.glGetUniformLocation(present,"recoveryEnabled")\n    private val recoveryTexture=G.glGetUniformLocation(present,"recoveryTexture")\n    private fun target(')
-          s=once(s,"uniform sampler2D image;","uniform sampler2D image;\n        uniform float recoveryEnabled;\n        uniform sampler2D recoveryTexture;")
-          a='if (enhanced>.5) { gain=y>0.0000001 ? shining144Nits(100.*y)/y : 164.9818125; }'
-          s=once(s,a,a+'\n            if(recoveryEnabled>.5 && y>.000001){\n                float delta=texture(recoveryTexture,uv).r;\n                gain=max(0.,gain+delta/y);\n            }')
-          s=once(s,"targets.size==5","targets.size==6")
-          s=once(s,"repeat(2){target(w,h,packed=true)}","repeat(2){target(w,h,packed=true)}\n        target(320,180,true)")
-          a="val out=targets[3+1-index]"
-          s=once(s,a,a+'''
-                  val recover=hdrOutput && ShiningPresentation.enhanced && ShiningPresentation.coarseRecovery
-                  if(recover){
-                      begin(recoveryProgram,targets[5])
-                      bind(0,out.tex)
-                      G.glUniform1i(recoverySampler,0)
-                      draw()
-                  }''')
-          a='G.glUniform1f(shiningLocation,if(ShiningPresentation.enhanced)1f else 0f)'
-          s=once(s,a,a+'''
-                  G.glUniform1f(recoveryEnabled,if(recover)1f else 0f)
-                  G.glUniform1i(recoveryTexture,4)
-                  if(recover)bind(4,targets[5].tex)''')
-          p.write_text(s)
-          print("Isolated 720p HDR coarse contrast recovery; original Enhanced and 1080p untouched")
+          for name in ("Temporal720.kt","Temporal1080.kt","FsrcnnxPipeline.kt"):
+              p=root/name;s=p.read_text()
+              temporal=name!="FsrcnnxPipeline.kt"
+              func="toPQ" if temporal else "sdrToHdr10"
+              a="vec3 "+func+"(vec3 rgb) {"
+              s=once(s,a,glsl+a+"\n                if(bbcEnabled>.5)return bbcConvert(rgb);")
+              s=once(s,"    fun close(){","    fun close(){bbcLut.close();")
+              if temporal:
+                  a='    private val shiningLocation='
+                  s=once(s,a,'    private val bbcLut=BbcLut()\n'+a)
+                  a='G.glUniform1f(shiningLocation,if(ShiningPresentation.enhanced)1f else 0f)'
+                  s=once(s,a,a+'\n        bbcLut.apply(present,hdrOutput && ShiningPresentation.bbc)')
+              else:
+                  a='    fun close(){'
+                  s=once(s,a,'    private val bbcLut=BbcLut()\n'+a)
+                  a='setUniform1f(composite,"uShiningEnhanced",if(ShiningPresentation.enhanced)1f else 0f)'
+                  s=once(s,a,a+'\n        bbcLut.apply(composite,hdr && ShiningPresentation.bbc)')
+              p.write_text(s)
+          print("BBC 5a -> 7a official nominal-range LUT chain; only converted SDR HDR profile, no reconstruction changes")
           PY
       - name: Build Reflite APK
         working-directory: proj
@@ -2621,18 +2698,18 @@ jobs:
       - name: Preserve distinct APK filename
         run: |
           mkdir -p dist
-          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-CoarseRecovery.apk
+          cp proj/app/build/outputs/apk/debug/app-debug.apk dist/Shining-V10-BBC.apk
       - name: Verify APK ZIP alignment and signing
         run: |
           set -eu
           BT=$(find "${ANDROID_HOME}/build-tools" -name zipalign -type f | sort -V | tail -1)
           test -x "$BT"
-          "$BT" -c -v 4 dist/Shining-V10-CoarseRecovery.apk
-          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-CoarseRecovery.apk
-          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-CoarseRecovery.apk | grep -q application-debuggable; then
+          "$BT" -c -v 4 dist/Shining-V10-BBC.apk
+          "$(dirname "$BT")/apksigner" verify --verbose dist/Shining-V10-BBC.apk
+          if "$(dirname "$BT")/aapt" dump badging dist/Shining-V10-BBC.apk | grep -q application-debuggable; then
             echo "Unexpected debuggable APK"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Shining-V10-CoarseRecovery-APK
-          path: dist/Shining-V10-CoarseRecovery.apk
+          name: Shining-V10-BBC-APK
+          path: dist/Shining-V10-BBC.apk
