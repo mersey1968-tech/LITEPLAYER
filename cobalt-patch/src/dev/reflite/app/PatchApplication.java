@@ -48,9 +48,28 @@ public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
         registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
             @Override public void onActivityCreated(Activity a,Bundle b) {
                 if(!a.getClass().getName().equals("dev.cobalt.app.MainActivity"))return;
+                hookWindow(a);
+            }
+            @Override public void onActivityResumed(Activity a){
+                if(!a.getClass().getName().equals("dev.cobalt.app.MainActivity"))return;
+                active=a;prefs=readPrefs();generation++;priorMode=a.getWindow().getAttributes().preferredDisplayModeId;
+                main.postDelayed(()->{if(active==a)hookWindow(a);},1000);
+                if(running.compareAndSet(false,true))new Thread(PatchApplication.this::worker,"RefliteLocalControls").start();
+                if(!getPrefs().getBoolean("settings_shown_v2",false)){
+                    main.postDelayed(()->{if(active==a&&!a.isFinishing()) {getPrefs().edit().putBoolean("settings_shown_v2",true).apply();showSettings(a);}},3500);
+                }
+            }
+            @Override public void onActivityPaused(Activity a){if(active==a){restore(a);active=null;}}
+            @Override public void onActivityDestroyed(Activity a){if(active==a){restore(a);active=null;}}
+            @Override public void onActivityStarted(Activity a){}
+            @Override public void onActivityStopped(Activity a){}
+            @Override public void onActivitySaveInstanceState(Activity a,Bundle b){}
+        });
+    }
+    private void hookWindow(Activity a){
                 final Window w=a.getWindow(); final Window.Callback orig=w.getCallback();
-                if(orig==null)return;
-                Window.Callback wrap=(Window.Callback)Proxy.newProxyInstance(Window.Callback.class.getClassLoader(),new Class[]{Window.Callback.class},(proxy,m,args)->{
+                if(orig==null || Proxy.isProxyClass(orig.getClass()))return;
+                Window.Callback wrap=(Window.Callback)Proxy.newProxyInstance(PatchApplication.class.getClassLoader(),new Class[]{Window.Callback.class},(proxy,m,args)->{
                     if(m.getName().equals("dispatchKeyEvent") && args!=null && args[0] instanceof KeyEvent){
                         KeyEvent e=(KeyEvent)args[0]; int k=e.getKeyCode();
                         if(k==KeyEvent.KEYCODE_MENU){
@@ -65,22 +84,6 @@ public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
                     try{return m.invoke(orig,args);}catch(InvocationTargetException ex){throw ex.getCause();}
                 });
                 w.setCallback(wrap);
-            }
-            @Override public void onActivityResumed(Activity a){
-                if(!a.getClass().getName().equals("dev.cobalt.app.MainActivity"))return;
-                active=a;priorMode=a.getWindow().getAttributes().preferredDisplayModeId;
-                if(running.compareAndSet(false,true))new Thread(PatchApplication.this::worker,"RefliteLocalControls").start();
-                if(!getPrefs().getBoolean("welcome",false)){
-                    getPrefs().edit().putBoolean("welcome",true).apply();
-                    Toast.makeText(a,"Reflite settings: Menu button",Toast.LENGTH_LONG).show();
-                }
-            }
-            @Override public void onActivityPaused(Activity a){if(active==a){restore(a);active=null;}}
-            @Override public void onActivityDestroyed(Activity a){if(active==a){restore(a);active=null;}}
-            @Override public void onActivityStarted(Activity a){}
-            @Override public void onActivityStopped(Activity a){}
-            @Override public void onActivitySaveInstanceState(Activity a,Bundle b){}
-        });
     }
     private SharedPreferences getPrefs(){return getSharedPreferences("reflite_controls_v1",MODE_PRIVATE);}
     private boolean[] readPrefs(){
@@ -88,9 +91,9 @@ public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
         for(int i=0;i<p.length;i++)p[i]=getPrefs().getBoolean(KEYS[i],true);
         return p;
     }
-    private void showSettings(Activity a){
+    void showSettings(Activity a){
         if(settingsOpen||a.isFinishing())return;
-        settingsOpen=true;boolean[] draft=prefs.clone();
+        settingsOpen=true;boolean[] draft=readPrefs();
         new AlertDialog.Builder(a).setTitle("Reflite settings · "+status)
             .setMultiChoiceItems(LABELS,draft,(d,i,on)->draft[i]=on)
             .setPositiveButton("Apply",(d,w)->{
@@ -99,7 +102,7 @@ public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
                 e.apply();prefs=draft.clone();generation++;
                 if(!draft[1])restore(a);
             }).setNegativeButton("Cancel",null)
-            .setOnDismissListener(d->settingsOpen=false).show();
+            .setOnDismissListener(d->{settingsOpen=false;if(a instanceof SettingsActivity)a.finish();}).show();
     }
     private String settingsJson()throws Exception{
         JSONObject o=new JSONObject();boolean[] p=prefs;
