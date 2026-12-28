@@ -4,6 +4,7 @@ function(options) {
   if (window.__refliteControls) { window.__refliteControls.update(options); return window.__refliteState(); }
   let cfg=options, lastPlayer=null,lastVideo=null,lastId='',lastApply=0,lastChoice='',frameSample=null;
   let measured=0, sampleTimes=[], frameHandle=null, lastScan=0, guessed=0;
+  let captionVideo=null,captionId="",captionApplied=false,captionDisable=false,captionRetry=0;
   const style=document.createElement('style');
   style.id='reflite-local-style';
   style.textContent='.reflite-hide{display:none!important}.reflite-compact{zoom:0.78!important}';
@@ -116,13 +117,46 @@ function(options) {
     if(b&&b.getBoundingClientRect().width>0&&!b.disabled){b.click();return;}
     // Do not seek or alter speed: unknown or stitched ad states can be the actual video.
   }
+  function applyCaptions(p,v){
+    if(!p||!v||isAd(p))return;
+    let id='';try{id=p.getVideoData?.().video_id||v.currentSrc||location.href;}catch(e){}
+    if(v!==captionVideo||id!==captionId){captionVideo=v;captionId=id;captionApplied=false;captionRetry=0;}
+    if(!cfg.captions&&!captionDisable)return;
+    if(captionApplied&&!captionDisable)return;
+    if(Date.now()-captionRetry<2200)return;captionRetry=Date.now();
+    try{
+      if(typeof p.getOption==='function'&&typeof p.setOption==='function'){
+        if(captionDisable){p.setOption('captions','track',{});captionDisable=false;captionApplied=true;return;}
+        if(typeof p.loadModule==='function')p.loadModule('captions');
+        const current=p.getOption('captions','track');
+        if(current&&(current.languageCode||current.language_code)){captionApplied=true;return;}
+        const tracks=p.getOption('captions','tracklist');
+        if(Array.isArray(tracks)&&tracks.length){
+          const t=tracks.find(x=>/^en(?:-|$)/i.test(x.languageCode||''))||tracks[0];
+          if(t&&t.languageCode){p.setOption('captions','track',{languageCode:t.languageCode,...(t.kind?{kind:t.kind}:{})});captionApplied=true;return;}
+        }
+      }
+      const button=document.querySelector('.ytp-subtitles-button,[aria-label="Subtitles/closed captions"]');
+      if(button&&button.hasAttribute('aria-pressed')){
+        const on=button.getAttribute('aria-pressed')==='true';
+        if(on!==cfg.captions)button.click();
+        captionApplied=true;captionDisable=false;return;
+      }
+      const tracks=Array.from(v.textTracks||[]).filter(t=>t.kind==='captions'||t.kind==='subtitles');
+      if(tracks.length){
+        const wanted=tracks.find(t=>/^en(?:-|$)/i.test(t.language))||tracks[0];
+        for(const t of tracks)t.mode=cfg.captions&&t===wanted?'showing':'disabled';
+        captionApplied=true;captionDisable=false;
+      }
+    }catch(e){}
+  }
   function tick(){
-    try{const p=getPlayer(),v=activeVideo();measure(v);applyQuality(p,v);skipAd(p,v);scan();}catch(e){}
+    try{const p=getPlayer(),v=activeVideo();measure(v);applyQuality(p,v);applyCaptions(p,v);skipAd(p,v);scan();}catch(e){}
   }
   window.__refliteState=()=>{
     const v=activeVideo(),p=getPlayer();
     return {video:!!v&&!isAd(p),fps:measured||guessed||0,quality:lastChoice,connected:true};
   };
-  window.__refliteControls={update(o){if(cfg.quality!==o.quality){lastChoice='';lastApply=0;}cfg=o;tick();}};
+  window.__refliteControls={update(o){if(cfg.quality!==o.quality){lastChoice='';lastApply=0;}if(cfg.captions!==o.captions){captionDisable=cfg.captions&&!o.captions;captionApplied=false;captionRetry=0;}cfg=o;tick();}};
   setInterval(tick,750);tick();return window.__refliteState();
 }

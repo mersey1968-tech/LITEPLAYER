@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Local, same-UID customization of the existing Cobalt Shell developer build. */
 public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
     private static final String SOCK="content_shell_devtools_remote";
-    private static final String[] KEYS={"quality","afr","news","shorts","mixes","watched","channels","compact","ads"};
-    private static final String[] LABELS={"Highest quality (up to 2160p)","Auto frame rate","Hide Breaking News","Hide Shorts shelves","Hide Mixes","Hide fully watched videos","Hide Top channels you watch","Compact Home thumbnails","Skip detectable ads (experimental)"};
+    private static final String[] KEYS={"quality","afr","news","shorts","mixes","watched","channels","compact","ads","captions"};
+    private static final String[] LABELS={"Highest quality (up to 2160p)","Auto frame rate","Hide Breaking News","Hide Shorts shelves","Hide Mixes","Hide fully watched videos","Hide Top channels you watch","Compact Home thumbnails","Skip detectable ads (experimental)","Subtitles / captions when available"};
     private final Handler main=new Handler(Looper.getMainLooper());
     private final AtomicBoolean running=new AtomicBoolean();
     private volatile Activity active;
@@ -88,7 +88,7 @@ public final class PatchApplication extends dev.cobalt.app.CobaltApplication {
     private SharedPreferences getPrefs(){return getSharedPreferences("reflite_controls_v1",MODE_PRIVATE);}
     private boolean[] readPrefs(){
         boolean[] p=new boolean[KEYS.length];
-        for(int i=0;i<p.length;i++)p[i]=getPrefs().getBoolean(KEYS[i],true);
+        for(int i=0;i<p.length;i++)p[i]=getPrefs().getBoolean(KEYS[i],!KEYS[i].equals("captions"));
         return p;
     }
     void showSettings(Activity a){
