@@ -1,0 +1,19 @@
+name: Reflite Home standalone
+on:
+  push:
+    branches: [reflite-home-probe]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify
+        run: bash lite-home/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reflite-home-apk
+          path: lite-home/out/Reflite-Home-01.apk
+          if-no-files-found: error

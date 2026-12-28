@@ -1,0 +1,2 @@
+# Reflite Home 0.1
+A small standalone Android TV experiment using the live YouTube web page in Android's system WebView. No SmartTube libraries or copied application UI. This tests whether the real web service offers the expected personalized Home feed from a TV device. It does not implement a native YouTube recommendation API, ad blocking, or custom playback. Device activation and site support must be tested on real hardware. No credentials are collected by the app; the website manages its own session. The first build uses a test signing key and is intended for sideloading.
