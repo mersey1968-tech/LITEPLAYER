@@ -1,0 +1,18 @@
+name: Reflite Cobalt customization
+on:
+  push:
+    branches: [reflite-cobalt-custom]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash cobalt-patch/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reflite-cobalt-dex
+          path: cobalt-patch/out/dex/classes.dex
+          if-no-files-found: error
